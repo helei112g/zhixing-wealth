@@ -149,6 +149,15 @@ Alembic迁移位于 `migrations/versions/`，支持schema1–11逐步迁移到sc
 
 批次登记保存在本机 `local/work/.verification-rounds.json`。清理按完成时间保留最近 5 个已登记批次；仍有保留程序包的同名输出也予以保护。超过保留范围、内容仍与登记时一致的验收输出才会进入清单。`--verification-only` 将清理范围限定为已登记验收输出及其中断清理残留。正式发布和服务启动不执行此清理。
 
+已结束的旧任务可按一级目录归档。先核对本机引用和仍打开的文件，在 `materials` 下的新归档目录准备 `summary.md`，写明结论、边界和归档证据入口，再运行下面的命令。
+
+~~~sh
+.venv/bin/python scripts/manage.py storage-archive-tasks --archive materials/closed-tasks old-task another-task
+.venv/bin/python scripts/manage.py storage-cleanup --plan ../materials/closed-tasks/task-cleanup-plan.json
+~~~
+
+归档命令先复制证据并生成清单。独立数据库、Git 工作区、开发入口引用路径和最近五轮验收所在目录予以保护。归档复制唯一材料、备份文件和失败日志，省去可重跑的合成验收截图、普通日志和缓存；完全相同的归档图片共享文件内容并保留各自路径。删除前重新核对摘要、归档内容和任务原文件的哈希。旧报告中的绝对路径可按归档内的原任务名定位证据。
+
 Swift通知开发构建使用临时module-cache，成功或失败均清理该次缓存。发布准备原有编译缓存清理规则保持不变。
 
 ### schema8 持仓标签

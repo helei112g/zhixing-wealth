@@ -510,6 +510,9 @@ def main():
     plan.add_argument('--verification-only',action='store_true',help='仅列出过期的已登记验收产物')
     cleanup=sub.add_parser('storage-cleanup',help='复核并执行已审阅的清单')
     cleanup.add_argument('--plan',type=Path,required=True)
+    archive=sub.add_parser('storage-archive-tasks',help='归档旧任务证据并生成清理清单')
+    archive.add_argument('--archive',required=True,help='相对于工作区的 materials 归档目录')
+    archive.add_argument('tasks',nargs='+',help='local/work 下的已结束任务目录名')
     args=parser.parse_args();workspace=args.workspace.resolve()
     if args.action=='init':
         path,values=init_environment(workspace,args.environment);result={'config':str(path),'data_dir':str(values['data_dir'])}
@@ -539,6 +542,9 @@ def main():
     elif args.action=='storage-cleanup':
         from storage_cleanup import apply_plan
         result=apply_plan(workspace,json.loads(args.plan.read_text()))
+    elif args.action=='storage-archive-tasks':
+        from work_archive import prepare_task_archive
+        result=prepare_task_archive(workspace,args.archive,args.tasks)
     elif args.action=='launchers':
         from macos_launchers import build_launchers
         result=build_launchers(workspace,args.environment,output=args.output)

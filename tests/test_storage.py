@@ -21,6 +21,7 @@ from backend.migration import SCHEMA, migrate, schema_version
 from backend.service import Service
 from backend.store import JOB_HISTORY_LIMIT, Store
 from scripts.storage_cleanup import apply_plan, make_plan, register_verification, rotate_deployed_releases
+from scripts.work_archive import prepare_task_archive
 
 
 class StorageTests(unittest.TestCase):
@@ -495,6 +496,55 @@ class CleanupTests(unittest.TestCase):
         (work/'checks/decision.md').touch()
         with self.assertRaises(DomainError):
             register_verification(self.root.resolve(), 'pr-1', at, ['checks'])
+
+
+    def test_whole_task_cleanup_requires_preserved_evidence_and_keeps_zip_backups(self):
+        work = self.root/'local/work'
+        source = work/'finished-task'
+        source.mkdir()
+        (source/'decision.md').write_text('unique decision')
+        (source/'manual.zip').write_bytes(b'original backup fixture')
+        (source/'build.log').write_text('successful build')
+        (source/'test.log').write_text('Traceback: unique failure')
+        for name in ('first.png', 'second.png'):
+            (source/name).write_bytes(b'exact duplicate fixture')
+        archive = self.root/'materials/archive'
+        archive.mkdir(parents=True)
+        (archive/'summary.md').write_text('Decision and its evidence')
+
+        result = prepare_task_archive(self.root, 'materials/archive', ['finished-task'])
+        plan = json.loads(Path(result['plan']).read_text())
+        copies = archive/'evidence/finished-task'
+        self.assertTrue(source.is_dir())
+        self.assertFalse((copies/'build.log').exists())
+        self.assertTrue((copies/'first.png').samefile(copies/'second.png'))
+        self.assertTrue((copies/'test.log').is_file())
+        (copies/'manual.zip').unlink()
+        with self.assertRaises(DomainError):
+            apply_plan(self.root, plan)
+        self.assertTrue((source/'manual.zip').is_file())
+        (copies/'manual.zip').write_bytes((source/'manual.zip').read_bytes())
+        self.assertEqual(apply_plan(self.root, plan)['archived'], ['finished-task'])
+        self.assertEqual(apply_plan(self.root, plan)['already_absent'], ['finished-task'])
+        self.assertEqual((copies/'manual.zip').read_bytes(), b'original backup fixture')
+
+    def test_whole_task_archive_protects_recent_batches_linked_worktrees_and_databases(self):
+        self.record_verification(1, 'pr-1', 'recent/run')
+        work = self.root/'local/work'
+        for name in ('checkout', 'local-ledger', 'linked'):
+            (work/name).mkdir()
+        (work/'checkout/.git').touch()
+        (work/'local-ledger/portfolio.sqlite').touch()
+        dev = self.root/'local/dev'
+        dev.mkdir()
+        (dev/'preview.command').write_text('cd local/work/linked\n')
+        archive = self.root/'materials/archive'
+        archive.mkdir(parents=True)
+        (archive/'summary.md').write_text('Summary')
+        for name in ('recent', 'checkout', 'local-ledger', 'linked'):
+            with self.subTest(name=name), self.assertRaises(DomainError):
+                prepare_task_archive(self.root, 'materials/archive', [name])
+        self.assertFalse((archive/'evidence').exists())
 
 
 if __name__ == '__main__': unittest.main()

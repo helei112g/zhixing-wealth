@@ -363,6 +363,9 @@ def apply_plan(workspace, plan):
     if plan.get('format') != 1 or plan.get('workspace') != str(root):
         raise DomainError('清单版本或所属工作区不匹配')
     scope = plan.get('scope', 'all')
+    if scope == 'task-archive':
+        from scripts.work_archive import apply_task_archive
+        return apply_task_archive(root, plan)
     if scope not in ('all', 'verification'):
         raise DomainError('清理清单范围不受支持')
     runtime_dir, _ = cleanup_locations(root, 'production')

@@ -62,6 +62,7 @@ class Service:
         self.holding_analysis = HoldingAnalysis(self)
         self.notes = InvestmentNotes(store)
         self.job_lock = threading.Lock()
+        self.active_backup_downloads = set()
         self.syncing = False
         self.pending_sync = {}
         self.overseas_retries = {}
@@ -1281,7 +1282,7 @@ class Service:
                 writer.writerow(dict(e, event_id=e['id'], market=inst.get('market',''),code=inst.get('code',''),name=inst.get('name',''),sell_lots=json_dumps(e.get('sell_lots',[])) if e.get('sell_lots') else '',dividend_basis=json_dumps(e['dividend_basis']) if e.get('dividend_basis') else ''))
         return '\ufeff' + buf.getvalue()
 
-    def export_backup(self):
+    def export_backup(self, *, for_download=False):
         with self.store.lock:
             with self.store.connection() as db:
                 backup_archive.check_database_capacity(db)
@@ -1309,10 +1310,20 @@ class Service:
                 sidecar.unlink()
             finally:
                 pending.unlink(missing_ok=True)
+            if for_download:
+                self.active_backup_downloads.add(target)
+            backup_archive.prune_manual_archives(self.store.backups, in_use=self.active_backup_downloads | {target})
             return target
 
+    def finish_backup_download(self, path, *, prune=True):
+        with self.store.lock:
+            self.active_backup_downloads.discard(path)
+            if prune:
+                backup_archive.prune_manual_archives(self.store.backups, in_use=self.active_backup_downloads)
+
     def backup_download(self):
-        return self.export_backup().read_bytes()
+        with self.store.lock:
+            return self.export_backup().read_bytes()
 
     def restore(self, content):
         if isinstance(content, bytes):

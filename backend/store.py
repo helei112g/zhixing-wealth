@@ -57,6 +57,7 @@ class Store:
         self.backups.mkdir(exist_ok=True)
         self.lock = threading.RLock()
         self.cache = {}
+        self.daily_rotation_label = None
         self.note_files = NoteFiles(self.directory)
         old_schema = schema_version(self.path)
         if old_schema is not None and old_schema < SCHEMA and migration_backup:
@@ -102,15 +103,31 @@ class Store:
             if not label.replace('-', '').replace('.', '').replace('+', '').isalnum():
                 raise DomainError('备份名称不合法')
             target = self.backups / (label + '.sqlite')
+            daily = backup_archive.DAILY_BACKUP_NAME.fullmatch(target.name)
+            if daily and self.daily_rotation_label != label:
+                backup_archive.recover_daily_writes(self.backups)
             if target.is_symlink():
                 raise DomainError('备份目标不能是符号链接')
-            if once and target.exists():
-                return target
+            if once:
+                notes = target.with_suffix('.notes.zip')
+                if not daily and target.is_file() and notes.is_file() and not notes.is_symlink():
+                    return target
+                if daily and (target.exists() or notes.exists() or notes.is_symlink()):
+                    saved = target if backup_archive.valid_daily_backup(target) else None
+                    if saved is None:
+                        saved = next(iter(backup_archive.daily_backup_groups(self.backups).get(daily[1], [])), None)
+                    if saved is not None:
+                        if self.daily_rotation_label != label and backup_archive.prune_daily_backups(self.backups, saved):
+                            self.daily_rotation_label = label
+                        return saved
             while (target.exists() or target.with_suffix('.notes.zip').exists()
                    or target.with_suffix('.notes.zip').is_symlink() or target.with_suffix('.zip').exists()
                    or target.with_suffix('.zip').is_symlink()):
                 target = self.backups / (label + '-' + uuid.uuid4().hex[:8] + '.sqlite')
             sidecar = target.with_suffix('.notes.zip')
+            pending = sidecar.with_name(sidecar.name + '.pending') if daily else sidecar
+            if daily:
+                pending.touch(exist_ok=False)
             try:
                 with self.connection() as source:
                     dest = sqlite3.connect(target)
@@ -120,7 +137,7 @@ class Store:
                         paths = references(dest)
                     finally:
                         dest.close()
-                with zipfile.ZipFile(sidecar, 'x', zipfile.ZIP_DEFLATED) as z:
+                with zipfile.ZipFile(pending, 'w' if daily else 'x', zipfile.ZIP_DEFLATED) as z:
                     total = 0
                     for path in sorted(paths):
                         data = self.note_files.read_bytes(path)
@@ -128,16 +145,17 @@ class Store:
                         if total > MAX_NOTES_BYTES:
                             raise DomainError('笔记及历史版本超过128 MiB，完整备份未生成')
                         z.writestr(path, data)
+                if daily:
+                    os.replace(pending, sidecar)
+                    if not backup_archive.valid_daily_backup(target):
+                        sidecar.unlink()
+                        raise DomainError('日常备份完整性校验失败，已保留旧快照')
             except Exception:
                 target.unlink(missing_ok=True)
-                sidecar.unlink(missing_ok=True)
+                pending.unlink(missing_ok=True)
                 raise
-            if label.startswith('auto-'):
-                old = sorted(self.backups.glob('auto-????-??-??.sqlite'), reverse=True)[30:]
-                for p in old:
-                    if not p.is_symlink():
-                        p.unlink()
-                        p.with_suffix('.notes.zip').unlink(missing_ok=True)
+            if daily and backup_archive.prune_daily_backups(self.backups, target):
+                self.daily_rotation_label = label
             return target
 
     def state(self, db=None):

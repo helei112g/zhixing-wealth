@@ -254,6 +254,20 @@ class DeploymentFlowTests(unittest.TestCase):
         self.assertTrue(verify(evidence['before_fingerprint'],evidence['after_fingerprint'])['preserved'])
         for key in ('before_backup','after_backup'):self.assertTrue(Path(evidence[key]['backup']).is_file())
 
+    def test_successful_deployment_rotates_verified_recovery_groups(self):
+        receipts = []
+        for day in range(1, 5):
+            with patch.object(manage, 'now', return_value=f'2040-01-0{day}T12:00:00+08:00'):
+                result = self.run_apply()
+            self.assertNotIn('backup_retention_warning', result)
+            receipts.append(Path(result['data_verification']))
+
+        for index, receipt in enumerate(receipts):
+            evidence = json.loads(receipt.read_text())
+            self.assertEqual(evidence['status'], 'verified')
+            for key in ('before_backup', 'after_backup'):
+                self.assertEqual(Path(evidence[key]['backup']).is_file(), index > 0)
+
     def test_rehearsal_failure_leaves_original_data_and_never_starts_business(self):
         before=capture(self.data)
         with self.assertRaises(DomainError):self.run_apply(corrupt_rehearsal=True)

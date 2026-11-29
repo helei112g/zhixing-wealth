@@ -10,21 +10,28 @@ import unittest
 from unittest.mock import Mock, patch
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi.testclient import TestClient
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 import manage
 from maintenance import snapshot
+from backend.app import create_app
+from backend.backup_archive import manual_archives
 from backend.common import DomainError
 from backend.environment import claim_environment
 from backend.service import Service
 from backend.store import Store, SCHEMA
 
 
-def backup_response(body, length=None):
+def backup_response(body, length=None, content_type=None):
     headers = b'HTTP/1.1 200 OK\r\n'
     if length is not None:
         headers += f'Content-Length: {length}\r\n'.encode('ascii')
+    if content_type is not None:
+        headers += f'Content-Type: {content_type}\r\n'.encode('ascii')
     socket_file = io.BytesIO(headers + b'\r\n' + body)
     response = HTTPResponse(Mock(makefile=Mock(return_value=socket_file)))
     response.begin()
@@ -43,6 +50,76 @@ class OperationsTests(unittest.TestCase):
             self.assertEqual(Path(result['backup']).read_bytes(),content)
             self.assertTrue(Path(result['backup']).name.startswith('manual-'))
             self.assertFalse(list((values['data_dir']/'backups').glob('full-*')))
+
+    def test_online_cli_leaves_rotation_to_server_during_concurrent_download(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _, values = manage.init_environment(root, 'dev')
+            app = create_app(values['data_dir'], testing=True, auto_sync=False)
+            service = app.state.service
+            sending = service.export_backup(for_download=True)
+            download = sending.read_bytes()
+            for number in range(3):
+                service.save_portfolio({'name': str(number), 'planned_amount': '100', 'start_date': '2024-01-01'})
+                service.export_backup()
+            service.finish_backup_download(sending)
+            self.assertFalse(sending.exists())
+
+            with TestClient(app) as client:
+                def request(url, *, timeout):
+                    path = urlsplit(url)
+                    if not path.query:  # The old CLI fell back to storing this rotated download.
+                        return backup_response(download, len(download), 'application/zip')
+                    response = client.get(f'{path.path}?{path.query}')
+                    self.assertEqual(response.status_code, 200)
+                    return backup_response(response.content, len(response.content), response.headers['content-type'])
+
+                with patch.object(manage, 'health', return_value={'environment': 'dev'}), \
+                        patch.object(manage.urllib.request, 'urlopen', side_effect=request):
+                    result = manage.backup(root, 'dev')
+
+            kept = manual_archives(service.store.backups)
+            self.assertEqual(len(kept), 3)
+            self.assertEqual(Path(result['backup']), kept[0])
+            self.assertEqual(hashlib.sha256(kept[0].read_bytes()).hexdigest(), result['sha256'])
+            self.assertTrue(all(path.name.startswith('manual-') for path in kept))
+
+    def test_offline_cli_respects_production_deployment_guard(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config, values = manage.init_environment(root, 'dev')
+            store = Store(values['data_dir'])
+            before = set(store.backups.iterdir())
+            (values['runtime_dir'] / 'deployment-guard.json').touch()
+            with patch.object(manage, 'get_config', return_value=(config, values)), \
+                    patch.object(manage, 'health', return_value=None):
+                with self.assertRaisesRegex(DomainError, '暂不接受备份导出'):
+                    manage.backup(root, 'production')
+            self.assertEqual(set(store.backups.iterdir()), before)
+
+    def test_refresh_dev_keeps_selected_backup_while_production_rotates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            Store(claim_environment(root / 'source', 'dev'))
+            destination = claim_environment(root / 'target', 'dev')
+            original = root / 'source' / 'backups' / 'selected.zip'
+            snapshot(root / 'source', original)
+            selected = original.read_bytes()
+
+            def simulate_rotation(*_):
+                original.unlink()
+
+            def restore(command, **options):
+                archive = Path(command[command.index('--archive') + 1])
+                self.assertNotEqual(archive, original)
+                self.assertEqual(archive.read_bytes(), selected)
+
+            with patch.object(manage, 'backup', return_value={'backup': str(original)}), \
+                    patch.object(manage, 'get_config', return_value=(root / 'config.toml', {'data_dir': destination})), \
+                    patch.object(manage, 'stop', side_effect=simulate_rotation), \
+                    patch.object(manage.subprocess, 'run', side_effect=restore):
+                self.assertEqual(manage.refresh_dev(root)['refreshed'], 'dev')
+            self.assertFalse(list(original.parent.glob('refresh-*')))
 
     def test_running_backup_rejects_truncated_download(self):
         with tempfile.TemporaryDirectory() as temp:

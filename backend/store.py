@@ -104,8 +104,14 @@ class Store:
             target = self.backups / (label + '.sqlite')
             if target.is_symlink():
                 raise DomainError('备份目标不能是符号链接')
-            if once and target.exists():
-                return target
+            if once:
+                notes = target.with_suffix('.notes.zip')
+                if target.is_file() and notes.is_file() and not notes.is_symlink():
+                    return target
+                if target.exists() or notes.exists() or notes.is_symlink():
+                    saved = backup_archive.daily_backup_groups(self.backups).get(label.removeprefix('auto-'))
+                    if saved:
+                        return saved[0]
             while (target.exists() or target.with_suffix('.notes.zip').exists()
                    or target.with_suffix('.notes.zip').is_symlink() or target.with_suffix('.zip').exists()
                    or target.with_suffix('.zip').is_symlink()):
@@ -133,11 +139,7 @@ class Store:
                 sidecar.unlink(missing_ok=True)
                 raise
             if label.startswith('auto-'):
-                old = sorted(self.backups.glob('auto-????-??-??.sqlite'), reverse=True)[30:]
-                for p in old:
-                    if not p.is_symlink():
-                        p.unlink()
-                        p.with_suffix('.notes.zip').unlink(missing_ok=True)
+                backup_archive.prune_daily_backups(self.backups, target)
             return target
 
     def state(self, db=None):

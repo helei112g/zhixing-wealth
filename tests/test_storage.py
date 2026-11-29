@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from backend import backup_archive
 from backend.app import create_app
 from backend.common import DomainError, json_dumps
 from backend.environment import claim_environment
@@ -185,6 +186,26 @@ class StorageTests(unittest.TestCase):
         files = list(self.store.backups.glob('manual-*.sqlite'))
         self.assertEqual(len(files), 1); self.assertTrue(files[0].with_suffix('.notes.zip').is_file())
         self.assertFalse(list(self.store.backups.glob('*.pending-*')))
+
+    def test_automatic_backups_rotate_complete_pairs_by_saved_date(self):
+        dates = ('2040-01-02', '2040-02-01', '2040-02-11', '2040-03-01')
+        for date in dates:
+            saved = self.store.backup(f'auto-{date}', once=True)
+            self.assertEqual(self.store.backup(f'auto-{date}', once=True), saved)
+        groups = backup_archive.daily_backup_groups(self.store.backups)
+        self.assertEqual(list(groups), list(reversed(dates[1:])))
+        self.assertTrue(all(len(pair) == 2 for pair in groups.values()))
+        for suffix in ('.sqlite', '.notes.zip'):
+            self.assertFalse((self.store.backups / f'auto-{dates[0]}{suffix}').exists())
+
+    def test_manual_rotation_preserves_active_download_until_finished(self):
+        active = self.service.export_backup(for_download=True)
+        offline = self.store.backups / 'full-2040-01-02T12-00-00+08-00.zip'
+        offline.write_bytes(active.read_bytes())
+        newest = {self.service.export_backup() for _ in range(3)}
+        self.assertEqual(set(backup_archive.manual_archives(self.store.backups)), newest | {active})
+        self.service.finish_backup_download(active)
+        self.assertEqual(set(backup_archive.manual_archives(self.store.backups)), newest)
 
 
 class CleanupTests(unittest.TestCase):

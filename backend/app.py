@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
+from anyio import CancelScope
 from fastapi import FastAPI, Request, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -36,6 +37,22 @@ from .family_api import NotificationCommand
 from .family_domain import REMINDER_WINDOW
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+class BackupDownloadResponse(FileResponse):
+    def __init__(self, service):
+        self.service = service
+        self.archive = service.export_backup(for_download=True)
+        super().__init__(self.archive, media_type='application/zip',
+                         filename=f'portfolio-backup-{today()}.zip',
+                         headers={'Content-Encoding': 'identity'})
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await run_in_threadpool(self.service.finish_backup_download, self.archive)
 
 
 def create_app(data_dir=None, *, testing=False, auto_sync=True, frontend_directory=None, environment=None,
@@ -605,9 +622,7 @@ def create_app(data_dir=None, *, testing=False, auto_sync=True, frontend_directo
 
     @app.get('/api/backup', response_class=FileResponse, summary='下载完整备份ZIP，最大5 GiB')
     def backup():
-        return FileResponse(service.export_backup(), media_type='application/zip',
-                            filename=f'portfolio-backup-{today()}.zip',
-                            headers={'Content-Encoding': 'identity'})
+        return BackupDownloadResponse(service)
 
     def restore_archive(content):
         with research.worker_lock, store.lock:

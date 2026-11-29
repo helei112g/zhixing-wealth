@@ -524,24 +524,38 @@ class CleanupTests(unittest.TestCase):
             apply_plan(self.root, plan)
         self.assertTrue((source/'manual.zip').is_file())
         (copies/'manual.zip').write_bytes((source/'manual.zip').read_bytes())
+        with patch('scripts.work_archive.shutil.rmtree', side_effect=OSError('synthetic interrupted cleanup')):
+            with self.assertRaises(OSError):
+                apply_plan(self.root, plan)
+        pending = list(work.glob('.rotation-trash-task-*'))
+        self.assertEqual(len(pending), 1)
+        self.assertFalse(make_plan(self.root, verification_only=True)['candidates'])
+        (copies/'manual.zip').unlink()
+        with self.assertRaises(DomainError):
+            apply_plan(self.root, plan)
+        self.assertTrue(pending[0].is_dir())
+        (copies/'manual.zip').write_bytes(b'original backup fixture')
         self.assertEqual(apply_plan(self.root, plan)['archived'], ['finished-task'])
+        self.assertFalse(pending[0].exists())
         self.assertEqual(apply_plan(self.root, plan)['already_absent'], ['finished-task'])
         self.assertEqual((copies/'manual.zip').read_bytes(), b'original backup fixture')
 
     def test_whole_task_archive_protects_recent_batches_linked_worktrees_and_databases(self):
         self.record_verification(1, 'pr-1', 'recent/run')
         work = self.root/'local/work'
-        for name in ('checkout', 'local-ledger', 'linked'):
+        for name in ('checkout', 'local-ledger', 'linked', 'running'):
             (work/name).mkdir()
         (work/'checkout/.git').touch()
         (work/'local-ledger/portfolio.sqlite').touch()
         dev = self.root/'local/dev'
         dev.mkdir()
-        (dev/'preview.command').write_text('cd local/work/linked\n')
+        (dev/'preview.command').write_text('cd local/work/linked && exec preview\n')
+        (dev/'.runtime').mkdir()
+        (dev/'.runtime/server.json').write_text(json.dumps({'root': str(work/'running/preview')}))
         archive = self.root/'materials/archive'
         archive.mkdir(parents=True)
         (archive/'summary.md').write_text('Summary')
-        for name in ('recent', 'checkout', 'local-ledger', 'linked'):
+        for name in ('recent', 'checkout', 'local-ledger', 'linked', 'running'):
             with self.subTest(name=name), self.assertRaises(DomainError):
                 prepare_task_archive(self.root, 'materials/archive', [name])
         self.assertFalse((archive/'evidence').exists())

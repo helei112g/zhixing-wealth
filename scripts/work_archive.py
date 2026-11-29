@@ -4,13 +4,14 @@ import json
 import os
 import re
 import shutil
+from hashlib import sha256
 from pathlib import Path
 
 from backend.common import DomainError, now
 from backend.environment import LedgerProcessLock
 from scripts.storage_cleanup import (
     VERIFICATION_RETENTION_COUNT, cleanup_locations, file_hash, inventory,
-    read_verification_rounds, remove_tree, retained_releases, safe_path, verification_time,
+    read_verification_rounds, retained_releases, safe_path, verification_time,
 )
 
 
@@ -41,10 +42,28 @@ def protected_tasks(root, runtime_dir, backups):
     keep, _, _ = retained_releases(root, runtime_dir, backups)
     keep.update(Path(p).parts[0] for key in latest[:VERIFICATION_RETENTION_COUNT] for p in rounds[key]['outputs'])
 
+    work = root/'local/work'
+    dev_runtime, _ = cleanup_locations(root, 'dev')
+    for directory in (runtime_dir, dev_runtime):
+        record = directory/'server.json'
+        if not record.is_file():
+            continue
+        state = json.loads(record.read_text())
+        for key in ('root', 'data_directory'):
+            value = state.get(key)
+            if isinstance(value, str) and Path(value).is_absolute():
+                path = Path(value).resolve()
+                if path != work and path.is_relative_to(work):
+                    keep.add(path.relative_to(work).parts[0])
+
     # A dev entry point is a live dependency even when its server is stopped.
+    task_names = [path.name for path in work.iterdir() if path.is_dir()] if work.is_dir() else []
     for launcher in (root/'local/dev').glob('*.command'):
-        if launcher.is_file() and not launcher.is_symlink():
-            keep.update(re.findall(r"""local/work/([^/'"\r\n]+)""", launcher.read_text(errors='replace')))
+        if not launcher.is_file():
+            continue
+        text = launcher.read_text(errors='replace')
+        keep.update(name for name in task_names
+                    if re.search(re.escape(f'local/work/{name}') + r"""(?=$|[/\s'";&])""", text))
     return keep
 
 
@@ -153,6 +172,12 @@ def prepare_task_archive(workspace, relative, names):
         return {'plan': str(manifest), 'tasks': len(snapshots), 'classified_files': len(omitted)}
 
 
+def retired_task(root, archive, task):
+    key = f'{archive.relative_to(root)}\n{task.name}'
+    digest = sha256(key.encode()).hexdigest()[:32]
+    return safe_path(root, f'local/work/.rotation-trash-task-{digest}')
+
+
 def apply_task_archive(root, plan):
     archive = archive_location(root, plan['archive'])
     evidence = safe_path(root, (archive/'evidence').relative_to(root))
@@ -163,11 +188,17 @@ def apply_task_archive(root, plan):
         if json.loads(stored_plan.read_text()) != plan or file_hash(summary) != plan['summary_sha256'] or inventory(evidence) != plan['evidence']:
             raise DomainError('任务归档或摘要已变化，请重新核对；未清理')
         protected = protected_tasks(root, runtime_dir, backups)
-        tasks, already_absent = [], []
+        tasks, interrupted, already_absent = [], [], []
         for item in plan['tasks']:
             task = task_location(root, item['task'])
+            retired = retired_task(root, archive, task)
             if task.name in protected:
                 raise DomainError(f'任务进入保留范围：{task.name}；未清理')
+            if retired.exists():
+                if task.exists() or not retired.is_dir():
+                    raise DomainError(f'任务清理暂存冲突：{task.name}；未清理')
+                interrupted.append((task.name, retired))
+                continue
             if not task.exists():
                 already_absent.append(task.name)
                 continue
@@ -183,9 +214,13 @@ def apply_task_archive(root, plan):
                 if not target.exists() and disposal_reason(file, task, referenced) == plan['omitted'].get(key) and key in plan['omitted']:
                     continue
                 raise DomainError(f'归档缺少证据或清理依据已变化：{key}；未清理')
-            tasks.append((task, item))
-        for task, item in tasks:
+            tasks.append((task, retired, item))
+        for _, retired in interrupted:
+            shutil.rmtree(retired)
+        for task, retired, item in tasks:
             if inventory(task) != {k: item[k] for k in ('sha256', 'bytes')}:
                 raise DomainError(f'任务在清理期间发生变化：{task.name}')
-            remove_tree(task, root/'local/work', 'verification')
-        return {'archived': [task.name for task, _ in tasks], 'already_absent': already_absent, 'archive': str(archive)}
+            task.rename(retired)
+            shutil.rmtree(retired)
+        return {'archived': [task.name for task, _, _ in tasks] + [name for name, _ in interrupted],
+                'already_absent': already_absent, 'archive': str(archive)}

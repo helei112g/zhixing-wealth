@@ -139,6 +139,16 @@ Alembic迁移位于 `migrations/versions/`，支持schema1–11逐步迁移到sc
 
 正式发布验收成功、服务恢复运行且发布备份轮转成功后，自动清理超过保留范围且曾部署的程序包。尚未部署的候选包及验收产物留待显式维护。上面的维护命令还处理测试/过程目录中的 Swift 模块缓存、失效的程序包和带通过标记的验收目录，以及有完整 ZIP 哈希证明的手工备份重复副本。清单含路径、内容哈希、字节数及备份见证；对象、运行指针或见证变化时拒绝陈旧清单。
 
+可将合成浏览器验收输出按 PR 或任务登记。同一批次使用同一个 ID，路径相对于 `local/work`。独立的验收子目录须通过合成回归，评审报告和其他过程材料放在其同级。历史产物可用 `--finished-at` 提供已核对的带时区完成时间。
+
+```sh
+.venv/bin/python scripts/manage.py storage-register-verification pr-123 pr-123/verification
+.venv/bin/python scripts/manage.py storage-plan --verification-only --output ../local/work/verification-plan.json
+.venv/bin/python scripts/manage.py storage-cleanup --plan ../local/work/verification-plan.json
+```
+
+批次登记保存在本机 `local/work/.verification-rounds.json`。清理按完成时间保留最近 5 个已登记批次；仍有保留程序包的同名输出也予以保护。超过保留范围、内容仍与登记时一致的验收输出才会进入清单。`--verification-only` 将清理范围限定为已登记验收输出及其中断清理残留。正式发布和服务启动不执行此清理。
+
 Swift通知开发构建使用临时module-cache，成功或失败均清理该次缓存。发布准备原有编译缓存清理规则保持不变。
 
 ### schema8 持仓标签

@@ -20,7 +20,7 @@ export function ValuationTrend({rows,label,lines,preserveBounds=false,unit}:{
  const [hidden,Hidden]=useState<string[]>([]);
  return <div role="img" aria-label={label}><ResponsiveContainer width="100%" height={350} minWidth={0}>
   <LineChart accessibilityLayer data={rows}>
-   <CartesianGrid stroke="var(--line)" vertical={false}/>
+   <CartesianGrid yAxisId="valuation" stroke="var(--line)" vertical={false}/>
    <XAxis dataKey="date" minTickGap={80} interval={preserveBounds?'preserveStartEnd':undefined}/>
    <YAxis yAxisId="valuation" width={60} domain={['auto','auto']}/>
    {lines.some(line=>line.axis==='price')&&<YAxis yAxisId="price" orientation="right" width={70} domain={['auto','auto']}/>}

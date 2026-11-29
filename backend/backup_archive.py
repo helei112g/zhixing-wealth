@@ -7,8 +7,10 @@ import re
 import shutil
 import sqlite3
 import stat
+import struct
 import tempfile
 import zipfile
+import zlib
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -48,9 +50,13 @@ def _valid_daily_backup(database, notes, database_identity, notes_identity):
         finally:
             db.close()
         with zipfile.ZipFile(notes) as archive:
-            names = archive.namelist()
+            entries = archive.infolist()
+            if any(entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for entry in entries):
+                return False
+            names = [entry.filename for entry in entries]
             return len(names) == len(paths) and set(names) == paths and archive.testzip() is None
-    except (OSError, sqlite3.DatabaseError, DomainError, zipfile.BadZipFile, RuntimeError):
+    except (OSError, sqlite3.DatabaseError, DomainError, zipfile.BadZipFile, RuntimeError,
+            EOFError, ValueError, struct.error, zlib.error):
         return False
 
 

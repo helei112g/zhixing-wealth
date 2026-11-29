@@ -5,6 +5,8 @@ import sqlite3
 import tempfile
 import unittest
 import zipfile
+import zlib
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -237,6 +239,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(rebuilt.name, f'{label}.sqlite')
         self.assertTrue(backup_archive.valid_daily_backup(rebuilt))
         self.assertFalse(list(self.store.backups.glob('*.pending')))
+
+    def test_legacy_backup_decompression_error_does_not_block_daily_write(self):
+        label = 'auto-2040-01-02'
+        archived = self.store.backup(label, once=True)
+        unreadable_notes = archived.with_suffix('.notes.zip')
+        unreadable_notes.touch()
+        test_zip = zipfile.ZipFile.testzip
+
+        def fail_on_old_notes(archive):
+            if archive.filename == str(unreadable_notes):
+                raise zlib.error('synthetic backup decompression failure')
+            return test_zip(archive)
+
+        restarted = Store(self.store.directory)
+        with patch.object(zipfile.ZipFile, 'testzip', fail_on_old_notes), \
+                patch('backend.store.today', return_value=date(2040, 1, 2)):
+            with restarted.transaction() as db:
+                db.execute("INSERT INTO meta VALUES ('synthetic_rotation_probe', 'ok')")
+            self.assertNotEqual(restarted.backup(label, once=True), archived)
+            self.assertTrue(restarted.backup('auto-2040-01-03', once=True).is_file())
 
     def test_rotation_retry_recovers_uncommitted_group_and_committed_trash(self):
         for stage in ('first_move', 'committed'):

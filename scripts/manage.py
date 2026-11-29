@@ -463,10 +463,17 @@ def apply(workspace,name,*,rollback=False):
 def refresh_dev(workspace):
     archive=Path(backup(workspace,'production')['backup'])
     config,values=get_config(workspace,'dev')
-    stop(workspace,'dev')
-    if (values['data_dir']/'portfolio.sqlite').exists():backup(workspace,'dev')
-    subprocess.run([sys.executable,str(ROOT/'scripts/maintenance.py'),'restore','--archive',str(archive),
-                    '--data-dir',str(values['data_dir']),'--environment','dev'],check=True)
+    with tempfile.TemporaryDirectory(prefix='refresh-', dir=archive.parent) as staging:
+        pinned = Path(staging) / 'backup.zip'
+        try:
+            os.link(archive, pinned, follow_symlinks=False)
+        except FileNotFoundError:
+            raise DomainError('正式备份已被轮转，请重新执行开发账本刷新') from None
+
+        stop(workspace,'dev')
+        if (values['data_dir']/'portfolio.sqlite').exists():backup(workspace,'dev')
+        subprocess.run([sys.executable,str(ROOT/'scripts/maintenance.py'),'restore','--archive',str(pinned),
+                        '--data-dir',str(values['data_dir']),'--environment','dev'],check=True)
     return {'refreshed':'dev','source_backup':str(archive)}
 
 

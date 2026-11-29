@@ -97,6 +97,30 @@ class OperationsTests(unittest.TestCase):
                     manage.backup(root, 'production')
             self.assertEqual(set(store.backups.iterdir()), before)
 
+    def test_refresh_dev_keeps_selected_backup_while_production_rotates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            Store(claim_environment(root / 'source', 'dev'))
+            destination = claim_environment(root / 'target', 'dev')
+            original = root / 'source' / 'backups' / 'selected.zip'
+            snapshot(root / 'source', original)
+            selected = original.read_bytes()
+
+            def simulate_rotation(*_):
+                original.unlink()
+
+            def restore(command, **options):
+                archive = Path(command[command.index('--archive') + 1])
+                self.assertNotEqual(archive, original)
+                self.assertEqual(archive.read_bytes(), selected)
+
+            with patch.object(manage, 'backup', return_value={'backup': str(original)}), \
+                    patch.object(manage, 'get_config', return_value=(root / 'config.toml', {'data_dir': destination})), \
+                    patch.object(manage, 'stop', side_effect=simulate_rotation), \
+                    patch.object(manage.subprocess, 'run', side_effect=restore):
+                self.assertEqual(manage.refresh_dev(root)['refreshed'], 'dev')
+            self.assertFalse(list(original.parent.glob('refresh-*')))
+
     def test_running_backup_rejects_truncated_download(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

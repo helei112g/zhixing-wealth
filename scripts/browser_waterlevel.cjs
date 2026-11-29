@@ -22,6 +22,15 @@ const asof = '2026-10-30';
     return response.json();
   };
   const shot = name => page.screenshot({path: path.join(output, name + '.png'), fullPage: true, animations: 'disabled'});
+  const hasValuationGrid = async chart => {
+    await chart.locator('.recharts-line-curve').first().waitFor();
+    return chart.evaluate(element => {
+      const ticks = [...element.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick-line[orientation="left"]')];
+      const grid = new Set([...element.querySelectorAll('.recharts-cartesian-grid-horizontal line')]
+        .map(line => Number(line.getAttribute('y1'))));
+      return ticks.length >= 3 && ticks.every(tick => grid.has(Number(tick.getAttribute('y1'))));
+    });
+  };
   try {
     const health = await api('/health');
     assert.equal(health.environment,'dev');assert.equal(health.synthetic_fixture,true);
@@ -136,6 +145,8 @@ const asof = '2026-10-30';
     await comparison.getByText('PB · 正数等权', {exact:true}).waitFor();
     check(await historicalMean.isVisible(), 'PB has its own historical mean');
     check(await page.locator('.waterlevel-comparison-chart .recharts-responsive-container').count() === 1, 'PB switches the existing chart');
+    check(await hasValuationGrid(comparison.getByRole('img', {name:'全市场估值与历史均值',exact:true})),
+      'full-market PB has horizontal grid lines at the left valuation ticks');
     const ewRequest = url => url.pathname === '/api/market-waterlevel' && url.searchParams.get('method') === 'ew';
     let release;
     const responseGate = new Promise(resolve => { release = resolve; });
@@ -192,7 +203,8 @@ const asof = '2026-10-30';
     await openWaterlevel();
     await page.getByRole('tab', {name: '股票估值', exact: true}).click();
     check(await page.locator('.waterlevel-comparison-chart').count() === 0, 'stock tab has no duplicate full-market chart');
-    await page.getByRole('img', {name:'境内宽基指数 PE 对照',exact:true}).waitFor();
+    const broadComparison = page.getByRole('img', {name:'境内宽基指数 PE 对照',exact:true});
+    check(await hasValuationGrid(broadComparison), 'broad-index PE has horizontal grid lines at the valuation ticks');
     check(await page.getByLabel('股票估值曲线窗口').getByRole('button',{name:'全历史'}).getAttribute('aria-pressed') === 'true',
       'stock comparison starts at its independent full-history window');
     check(await page.getByRole('heading', {name:'主要指数估值',exact:true}).count() === 0,

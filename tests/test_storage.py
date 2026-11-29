@@ -20,7 +20,8 @@ from backend.ledger import Market
 from backend.migration import SCHEMA, migrate, schema_version
 from backend.service import Service
 from backend.store import JOB_HISTORY_LIMIT, Store
-from scripts.storage_cleanup import apply_plan, make_plan, rotate_deployed_releases
+from scripts.storage_cleanup import apply_plan, make_plan, register_verification, rotate_deployed_releases
+from scripts.work_archive import prepare_task_archive
 
 
 class StorageTests(unittest.TestCase):
@@ -443,6 +444,121 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(len([r for r in plan['candidates'] if r['kind'] == 'duplicate_manual_backup']), 2)
         apply_plan(self.root, plan)
         self.assertFalse(database.exists()); self.assertTrue(archive.exists()); self.assertTrue(protected.exists())
+
+
+    def record_verification(self, day, name, *paths):
+        work = self.root/'local/work'
+        for relative in paths:
+            path = work/relative
+            (path/'notes').mkdir(parents=True, exist_ok=True)
+            (path/'notes/server.log').write_text('starting synthetic-fixture')
+            (path/'passed.json').write_text('{"unit":true,"source":true,"notes":true,"browser":true}')
+            (path/'source-check.json').write_text('{}')
+        record = register_verification(self.root.resolve(), name, f'2040-01-{day:02}T12:00:00+08:00', paths)
+        (work/'.verification-rounds.json').write_text(json.dumps(record))
+
+    def test_verification_scope_keeps_five_rounds_and_excludes_protected_or_changed_output(self):
+        self.record_verification(1, 'pr-1', 'old/run', 'old/recheck', 'v2/run')
+        for day in range(2, 7):
+            self.record_verification(day, f'pr-{day}', f'pr-{day}/run')
+        self.record_verification(6, 'pr-6', 'pr-6/recheck', 'v0/run')
+        work = self.root/'local/work'
+        (work/'old/decision.md').write_text('keep this record')
+        plan = make_plan(self.root, verification_only=True)
+        self.assertEqual(plan['kept_verification_rounds'], ['pr-6','pr-5','pr-4','pr-3','pr-2'])
+        self.assertEqual({item['path'] for item in plan['candidates']},
+                         {'local/work/old/run','local/work/old/recheck'})
+        self.assertNotIn('local/work/v0', {item['path'] for item in make_plan(self.root)['candidates']})
+
+        (work/'old/recheck/screenshot.png').write_bytes(b'changed after review')
+        with self.assertRaises(DomainError):
+            apply_plan(self.root, plan)
+        self.assertTrue((work/'old/run').is_dir())
+        result = apply_plan(self.root, make_plan(self.root, verification_only=True))
+        self.assertEqual(result['deleted'], ['local/work/old/run'])
+        self.assertTrue((work/'old/recheck').is_dir())
+        self.assertTrue((work/'old/decision.md').is_file())
+        self.assertTrue((self.root/'runtime/releases/v0').is_dir())
+
+    def test_verification_registration_rejects_shared_paths_real_data_and_mixed_material(self):
+        self.record_verification(1, 'pr-1', 'checks', 'checkout/run')
+        work = self.root/'local/work'
+        at = '2040-01-02T12:00:00+08:00'
+        with self.assertRaises(DomainError):
+            register_verification(self.root.resolve(), 'pr-2', at, ['checks'])
+        (work/'checkout/.git').touch()
+        with self.assertRaises(DomainError):
+            register_verification(self.root.resolve(), 'pr-1', at, ['checkout/run'])
+        (work/'checks/notes/portfolio.sqlite').touch()
+        with self.assertRaises(DomainError):
+            register_verification(self.root.resolve(), 'pr-1', at, ['checks'])
+        (work/'checks/notes/portfolio.sqlite').unlink()
+        (work/'checks/decision.md').touch()
+        with self.assertRaises(DomainError):
+            register_verification(self.root.resolve(), 'pr-1', at, ['checks'])
+
+
+    def test_whole_task_cleanup_requires_preserved_evidence_and_keeps_zip_backups(self):
+        work = self.root/'local/work'
+        source = work/'finished-task'
+        source.mkdir()
+        (source/'decision.md').write_text('unique decision')
+        (source/'manual.zip').write_bytes(b'original backup fixture')
+        (source/'build.log').write_text('successful build')
+        (source/'test.log').write_text('Traceback: unique failure')
+        for name in ('first.png', 'second.png'):
+            (source/name).write_bytes(b'exact duplicate fixture')
+        archive = self.root/'materials/archive'
+        archive.mkdir(parents=True)
+        (archive/'summary.md').write_text('Decision and its evidence')
+
+        result = prepare_task_archive(self.root, 'materials/archive', ['finished-task'])
+        plan = json.loads(Path(result['plan']).read_text())
+        copies = archive/'evidence/finished-task'
+        self.assertTrue(source.is_dir())
+        self.assertFalse((copies/'build.log').exists())
+        self.assertTrue((copies/'first.png').samefile(copies/'second.png'))
+        self.assertTrue((copies/'test.log').is_file())
+        (copies/'manual.zip').unlink()
+        with self.assertRaises(DomainError):
+            apply_plan(self.root, plan)
+        self.assertTrue((source/'manual.zip').is_file())
+        (copies/'manual.zip').write_bytes((source/'manual.zip').read_bytes())
+        with patch('scripts.work_archive.shutil.rmtree', side_effect=OSError('synthetic interrupted cleanup')):
+            with self.assertRaises(OSError):
+                apply_plan(self.root, plan)
+        pending = list(work.glob('.rotation-trash-task-*'))
+        self.assertEqual(len(pending), 1)
+        self.assertFalse(make_plan(self.root, verification_only=True)['candidates'])
+        (copies/'manual.zip').unlink()
+        with self.assertRaises(DomainError):
+            apply_plan(self.root, plan)
+        self.assertTrue(pending[0].is_dir())
+        (copies/'manual.zip').write_bytes(b'original backup fixture')
+        self.assertEqual(apply_plan(self.root, plan)['archived'], ['finished-task'])
+        self.assertFalse(pending[0].exists())
+        self.assertEqual(apply_plan(self.root, plan)['already_absent'], ['finished-task'])
+        self.assertEqual((copies/'manual.zip').read_bytes(), b'original backup fixture')
+
+    def test_whole_task_archive_protects_recent_batches_linked_worktrees_and_databases(self):
+        self.record_verification(1, 'pr-1', 'recent/run')
+        work = self.root/'local/work'
+        for name in ('checkout', 'local-ledger', 'linked', 'running'):
+            (work/name).mkdir()
+        (work/'checkout/.git').touch()
+        (work/'local-ledger/portfolio.sqlite').touch()
+        dev = self.root/'local/dev'
+        dev.mkdir()
+        (dev/'preview.command').write_text('cd local/work/linked && exec preview\n')
+        (dev/'.runtime').mkdir()
+        (dev/'.runtime/server.json').write_text(json.dumps({'root': str(work/'running/preview')}))
+        archive = self.root/'materials/archive'
+        archive.mkdir(parents=True)
+        (archive/'summary.md').write_text('Summary')
+        for name in ('recent', 'checkout', 'local-ledger', 'linked', 'running'):
+            with self.subTest(name=name), self.assertRaises(DomainError):
+                prepare_task_archive(self.root, 'materials/archive', [name])
+        self.assertFalse((archive/'evidence').exists())
 
 
 if __name__ == '__main__': unittest.main()

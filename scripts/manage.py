@@ -501,10 +501,18 @@ def main():
     for action in ('apply','rollback','check-release'):
         sub.add_parser(action).add_argument('release')
     sub.add_parser('refresh-dev')
+    record=sub.add_parser('storage-register-verification',help='登记已完成的合成验收批次')
+    record.add_argument('round_id')
+    record.add_argument('paths',nargs='+',help='相对于 local/work 的纯验收输出目录')
+    record.add_argument('--finished-at',help='带时区的 ISO 8601 时间，默认现在')
     plan=sub.add_parser('storage-plan',help='只生成可清理文件的校验清单，不删除')
     plan.add_argument('--output',type=Path,required=True)
+    plan.add_argument('--verification-only',action='store_true',help='仅列出过期的已登记验收产物')
     cleanup=sub.add_parser('storage-cleanup',help='复核并执行已审阅的清单')
     cleanup.add_argument('--plan',type=Path,required=True)
+    archive=sub.add_parser('storage-archive-tasks',help='归档旧任务证据并生成清理清单')
+    archive.add_argument('--archive',required=True,help='相对于工作区的 materials 归档目录')
+    archive.add_argument('tasks',nargs='+',help='local/work 下的已结束任务目录名')
     args=parser.parse_args();workspace=args.workspace.resolve()
     if args.action=='init':
         path,values=init_environment(workspace,args.environment);result={'config':str(path),'data_dir':str(values['data_dir'])}
@@ -516,15 +524,27 @@ def main():
     elif args.action=='backup':result=backup(workspace,args.environment)
     elif args.action=='prepare':result=prepare(workspace)
     elif args.action=='deploy-dev':result=deploy_dev(workspace)
+    elif args.action=='storage-register-verification':
+        from storage_cleanup import cleanup_locations, register_verification, safe_path
+        runtime_dir, _ = cleanup_locations(workspace, 'production')
+        path = safe_path(workspace, 'local/work/.verification-rounds.json')
+        with LedgerProcessLock(runtime_dir):
+            data = register_verification(workspace, args.round_id, args.finished_at or now(), args.paths)
+            atomic_json(path, data)
+        result = {'round': args.round_id, 'registered': len(data['rounds'][args.round_id]['outputs'])}
     elif args.action=='storage-plan':
         from storage_cleanup import make_plan
-        result=make_plan(workspace)
+        result=make_plan(workspace, verification_only=args.verification_only)
         if args.output.exists():raise DomainError('清单已存在，拒绝覆盖')
         atomic_json(args.output,result)
-        result={'plan':str(args.output),'candidates':len(result['candidates']),'bytes':sum(r['bytes'] for r in result['candidates']),'kept_releases':result['kept_releases']}
+        result={'plan':str(args.output),'candidates':len(result['candidates']),'bytes':sum(r['bytes'] for r in result['candidates']),
+                'kept_releases':result['kept_releases'],'kept_verification_rounds':result['kept_verification_rounds']}
     elif args.action=='storage-cleanup':
         from storage_cleanup import apply_plan
         result=apply_plan(workspace,json.loads(args.plan.read_text()))
+    elif args.action=='storage-archive-tasks':
+        from work_archive import prepare_task_archive
+        result=prepare_task_archive(workspace,args.archive,args.tasks)
     elif args.action=='launchers':
         from macos_launchers import build_launchers
         result=build_launchers(workspace,args.environment,output=args.output)

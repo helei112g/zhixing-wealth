@@ -2,8 +2,10 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from backend.environment import LedgerProcessLock, config_path, read_config
 
 
 RELEASE_RETENTION_COUNT = 4
+RETIRED_RELEASE = re.compile(r'\.rotation-trash-release-[0-9a-f]{32}')
 
 
 def file_hash(path):
@@ -130,14 +133,27 @@ def retained_releases(root, runtime_dir, backups):
     return keep, set(valid) | failed, set(deployed)
 
 
+def retired_release_paths(installs):
+    return [path for path in sorted(installs.glob('.rotation-trash-release-*'))
+            if RETIRED_RELEASE.fullmatch(path.name) and not path.is_symlink() and path.is_dir()]
+
+
+def remove_release(path):
+    retired = path.with_name(f'.rotation-trash-release-{uuid.uuid4().hex}')
+    path.rename(retired)
+    shutil.rmtree(retired)
+
+
 def rotate_deployed_releases(root, runtime_dir, backups):
     """Called after deployment acceptance, with the production runtime locked."""
     root = Path(root).resolve()
     keep, known, deployed = retained_releases(root, runtime_dir, backups)
+    for path in retired_release_paths(root / 'runtime/releases'):
+        shutil.rmtree(path)
     deleted = []
     for name in sorted((known & deployed) - keep):
         path = safe_path(root, f'runtime/releases/{name}')
-        shutil.rmtree(path)
+        remove_release(path)
         deleted.append(name)
     return deleted
 
@@ -190,6 +206,8 @@ def make_plan(workspace):
     for path in sorted(root.glob('local/work/*/native/module-cache')):
         add(path, 'compiler_cache')
     removed = known - keep
+    for path in retired_release_paths(root / 'runtime/releases'):
+        add(path, 'retired_release')
     for name in sorted(removed):
         add(root / 'runtime/releases' / name, 'inactive_release')
     for name in sorted((known | deployed) - keep):
@@ -228,7 +246,11 @@ def apply_plan(workspace, plan):
             path = safe_path(root, item['path'])
             if inventory(path) != {k: item[k] for k in ('sha256', 'bytes')}:
                 raise DomainError('候选内容在清理期间变化，已停止后续删除')
-            if path.is_dir(): shutil.rmtree(path)
-            else: path.unlink()
+            if item['kind'] == 'inactive_release':
+                remove_release(path)
+            elif path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
             deleted.append(item['path'])
         return {'deleted': deleted, 'bytes': sum(r['bytes'] for r in requested), 'kept_releases': make_plan(root)['kept_releases']}

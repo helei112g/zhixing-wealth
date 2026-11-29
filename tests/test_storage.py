@@ -373,7 +373,18 @@ class CleanupTests(unittest.TestCase):
             }))
 
         self.assertEqual(make_plan(self.root)['kept_releases'], ['v1', 'v2', 'v3', 'v6'])
-        self.assertEqual(rotate_deployed_releases(self.root, runtime, backups), ['v0'])
+        def fail_after_removing_manifest(path):
+            (path/'release.json').unlink()
+            raise OSError('synthetic failure after removing manifest')
+
+        with patch('scripts.storage_cleanup.shutil.rmtree', side_effect=fail_after_removing_manifest):
+            with self.assertRaises(OSError):
+                rotate_deployed_releases(self.root, runtime, backups)
+        self.assertFalse((self.root/'runtime/releases/v0').exists())
+        self.assertEqual(
+            len([item for item in make_plan(self.root)['candidates'] if item['kind'] == 'retired_release']), 1,
+        )
+        self.assertEqual(rotate_deployed_releases(self.root, runtime, backups), [])
         for name in ('v4', 'v5'):
             self.assertTrue((self.root/'runtime/releases'/name).is_dir())
         plan = make_plan(self.root)

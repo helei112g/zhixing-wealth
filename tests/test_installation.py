@@ -222,7 +222,7 @@ class DeploymentFlowTests(unittest.TestCase):
         self.starts.append(kwargs)
         return {'version':'synthetic','schema':SCHEMA,'read_only':kwargs.get('read_only',False)}
 
-    def run_apply(self, *, corrupt_rehearsal=False, corrupt_live=False, corrupt_start=False):
+    def run_apply(self, *, name='candidate', corrupt_rehearsal=False, corrupt_live=False, corrupt_start=False):
         def rehearsal(*args,**kwargs):
             if corrupt_rehearsal:raise DomainError('synthetic rehearsal discrepancy')
             return {'preserved':True}
@@ -242,7 +242,7 @@ class DeploymentFlowTests(unittest.TestCase):
              patch.object(manage,'rehearse_deployment',side_effect=rehearsal), \
              patch.object(manage,'start',side_effect=start),patch.object(manage,'stop') as stopped, \
              patch.object(manage.subprocess,'run',side_effect=command):
-            return manage.apply(self.root,'candidate')
+            return manage.apply(self.root,name)
 
     def test_success_preserves_records_and_saves_two_full_recovery_points(self):
         before=capture(self.data);result=self.run_apply()
@@ -256,17 +256,29 @@ class DeploymentFlowTests(unittest.TestCase):
 
     def test_successful_deployment_rotates_verified_recovery_groups(self):
         receipts = []
-        for day in range(1, 5):
+        releases = self.root/'runtime/releases'
+        for day in range(1, 6):
+            name = f'candidate-{day}'
+            release = releases/name
+            release.mkdir()
+            (release/'release.json').write_text(json.dumps({
+                **self.manifest, 'release': name, 'built_at': f'2040-01-0{day}T12:00:00+08:00',
+                'checks': {**self.manifest['checks'], 'browser': True},
+            }))
             with patch.object(manage, 'now', return_value=f'2040-01-0{day}T12:00:00+08:00'):
-                result = self.run_apply()
+                result = self.run_apply(name=name)
             self.assertNotIn('backup_retention_warning', result)
+            self.assertNotIn('release_retention_warning', result)
             receipts.append(Path(result['data_verification']))
 
+        self.assertEqual(result['pruned_releases'], ['candidate-1'])
+        self.assertFalse((releases/'candidate-1').exists())
+        self.assertTrue(all((releases/f'candidate-{day}').is_dir() for day in range(2, 6)))
         for index, receipt in enumerate(receipts):
             evidence = json.loads(receipt.read_text())
             self.assertEqual(evidence['status'], 'verified')
             for key in ('before_backup', 'after_backup'):
-                self.assertEqual(Path(evidence[key]['backup']).is_file(), index > 0)
+                self.assertEqual(Path(evidence[key]['backup']).is_file(), index >= 2)
 
     def test_rehearsal_failure_leaves_original_data_and_never_starts_business(self):
         before=capture(self.data)

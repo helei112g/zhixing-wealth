@@ -362,21 +362,23 @@ def rehearse_deployment(destination, values, archive, baseline, *, rollback=Fals
 
 
 def apply(workspace,name,*,rollback=False):
-    destination=release_path(workspace,name);manifest=verify_release(destination)
-    if manifest.get('checks',{}).get('deployment_guard') is not True:
-        raise DomainError('目标版本不支持受保护的安装/回退；请先准备含数据核验的版本，不能跳过保护')
+    destination=release_path(workspace,name)
     config,values=get_config(workspace,'production')
     active=Path(workspace)/'runtime/current'
-    previous=active.resolve() if active.is_symlink() else None
-    before_schema=schema_version(values['data_dir']/'portfolio.sqlite')
-    if rollback and before_schema not in manifest['supported_schemas']:
-        raise DomainError('旧代码不支持当前数据库，禁止直接回退；请准备数据回迁方案')
     from maintenance import snapshot
     guard=values['runtime_dir']/'deployment-guard.json'
     label=now().replace(':','-')+'-'+uuid.uuid4().hex[:8]
     receipt=values['runtime_dir']/('deployment-'+label+'.json')
     with LedgerProcessLock(values['runtime_dir']):
         if guard.exists():raise DomainError('存在未完成或失败的部署，请先核对阻断记录；不会自动继续或覆盖账本')
+        manifest=verify_release(destination)
+        if manifest.get('checks',{}).get('deployment_guard') is not True:
+            raise DomainError('目标版本不支持受保护的安装/回退；请先准备含数据核验的版本，不能跳过保护')
+        previous=active.resolve() if active.is_symlink() else None
+        before_schema=schema_version(values['data_dir']/'portfolio.sqlite')
+        if rollback and before_schema not in manifest['supported_schemas']:
+            raise DomainError('旧代码不支持当前数据库，禁止直接回退；请准备数据回迁方案')
+
         atomic_json(guard,{'release':name,'previous':previous.name if previous else None,'status':'checking','receipt':str(receipt)})
         evidence={'release':name,'previous':previous.name if previous else None,'at':now(),'status':'checking'}
         try:
@@ -447,6 +449,13 @@ def apply(workspace,name,*,rollback=False):
                         backup_archive.remove_backup_group(groups[old_label], kind='deployment')
             except (DomainError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 result['backup_retention_warning'] = str(exc)
+            else:
+                try:
+                    from storage_cleanup import rotate_deployed_releases
+                    removed = rotate_deployed_releases(workspace, values['runtime_dir'], values['data_dir']/'backups')
+                    if removed:result['pruned_releases'] = removed
+                except (DomainError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    result['release_retention_warning'] = str(exc)
             return result
         except Exception:
             # A compatible schema alone does not prove preserved data. Never

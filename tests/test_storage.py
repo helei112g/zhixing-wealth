@@ -20,7 +20,7 @@ from backend.ledger import Market
 from backend.migration import SCHEMA, migrate, schema_version
 from backend.service import Service
 from backend.store import JOB_HISTORY_LIMIT, Store
-from scripts.storage_cleanup import apply_plan, make_plan
+from scripts.storage_cleanup import apply_plan, make_plan, rotate_deployed_releases
 
 
 class StorageTests(unittest.TestCase):
@@ -336,6 +336,7 @@ class CleanupTests(unittest.TestCase):
             (p / 'release.json').write_text(json.dumps({'release': p.name, 'schema': schema, 'built_at': str(n), 'checks': {'browser': True}}))
             work = self.root / 'local/work' / p.name; work.mkdir(parents=True)
             (work / 'screenshot.png').write_bytes(b'synthetic')
+            (work / 'passed.json').write_text('{"browser":true}')
         (self.root / 'runtime/current').symlink_to('releases/v6')
         (self.root / 'runtime/last-deployment.json').write_text(json.dumps({'previous': 'v2'}))
         self.cache = self.root / 'local/work/synthetic/native/module-cache'; self.cache.mkdir(parents=True)
@@ -343,15 +344,64 @@ class CleanupTests(unittest.TestCase):
 
     def tearDown(self): self.temp.cleanup()
 
-    def test_retains_schema_recovery_current_predecessor_and_recent_build(self):
+    def test_retains_four_releases_with_current_and_predecessor(self):
         plan = make_plan(self.root)
-        self.assertEqual(set(plan['kept_releases']), {'v1', 'v2', 'v3', 'v5', 'v6'})
+        self.assertEqual(set(plan['kept_releases']), {'v2', 'v4', 'v5', 'v6'})
         self.assertTrue(self.cache.exists())
         report = apply_plan(self.root, plan)
         self.assertIn('runtime/releases/v0', report['deleted'])
         self.assertTrue((self.root / 'runtime/current/release.json').is_file())
         self.assertTrue((self.root / 'local/work/v6/screenshot.png').is_file())
         self.assertFalse(self.cache.exists())
+
+    def test_rotates_deployed_packages_and_preserves_recent_backup_endpoints(self):
+        runtime = self.root / 'runtime/.runtime'
+        backups = self.root / 'runtime/data/backups'
+        runtime.mkdir()
+        backups.mkdir(parents=True)
+        (self.root / 'runtime/last-deployment.json').write_text(json.dumps({'release': 'v6', 'previous': 'v3'}))
+        endpoints = [('v0','v1'), ('v1','v2'), ('v2','v3'), ('v3','v6')]
+        for day, (previous, release) in enumerate(endpoints, 1):
+            label = f'2040-01-0{day}T12-00-00+08-00-00000000'
+            before = backups / f'protected-before-deployment-{label}.zip'
+            after = backups / f'protected-after-deployment-{label}.zip'
+            for p in (before, after):
+                p.touch()
+            (runtime/f'deployment-{label}.json').write_text(json.dumps({
+                'status': 'verified', 'previous': previous, 'release': release,
+                'before_backup': {'backup': str(before)}, 'after_backup': {'backup': str(after)},
+            }))
+
+        self.assertEqual(make_plan(self.root)['kept_releases'], ['v1', 'v2', 'v3', 'v6'])
+        def fail_after_removing_manifest(path):
+            (path/'release.json').unlink()
+            raise OSError('synthetic failure after removing manifest')
+
+        with patch('scripts.storage_cleanup.shutil.rmtree', side_effect=fail_after_removing_manifest):
+            with self.assertRaises(OSError):
+                rotate_deployed_releases(self.root, runtime, backups)
+        self.assertFalse((self.root/'runtime/releases/v0').exists())
+        self.assertEqual(
+            len([item for item in make_plan(self.root)['candidates'] if item['kind'] == 'retired_release']), 1,
+        )
+        self.assertEqual(rotate_deployed_releases(self.root, runtime, backups), [])
+        for name in ('v4', 'v5'):
+            self.assertTrue((self.root/'runtime/releases'/name).is_dir())
+        plan = make_plan(self.root)
+        self.assertIn('local/work/v0', {r['path'] for r in plan['candidates']})
+        apply_plan(self.root, plan)
+        self.assertEqual(sorted(p.name for p in (self.root/'runtime/releases').iterdir()), plan['kept_releases'])
+
+    def test_protects_running_versions_and_blocks_cleanup_during_deployment(self):
+        runtime = self.root / 'runtime/.runtime'
+        runtime.mkdir()
+        (runtime/'server.json').write_text(json.dumps({'root': str(self.root/'runtime/releases/v0')}))
+        plan = make_plan(self.root)
+        self.assertIn('v0', plan['kept_releases'])
+        (runtime/'deployment-guard.json').touch()
+        with self.assertRaises(DomainError):
+            apply_plan(self.root, plan)
+        self.assertTrue((self.root/'runtime/releases/v1').exists())
 
     def test_changed_or_forged_plan_deletes_nothing(self):
         plan = make_plan(self.root)

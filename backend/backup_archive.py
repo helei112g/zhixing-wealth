@@ -92,17 +92,19 @@ def manual_archives(directory):
     return [path for _, path in sorted(files, reverse=True)]
 
 
-def deployment_backup_groups(directory, runtime_dir):
-    groups = {}
+def verified_deployments(runtime_dir):
     for receipt in sorted(runtime_dir.glob('deployment-*.json'), reverse=True):
         match = DEPLOYMENT_RECEIPT_NAME.fullmatch(receipt.name)
         if not match or receipt.is_symlink():
             continue
         evidence = json.loads(receipt.read_text())
-        if evidence.get('status') != 'verified':
-            continue
+        if evidence.get('status') == 'verified':
+            yield match[1], evidence
 
-        label = match[1]
+
+def deployment_backup_groups(directory, runtime_dir):
+    groups = {}
+    for label, evidence in verified_deployments(runtime_dir):
         expected = {'after_backup': f'protected-after-deployment-{label}.zip'}
         if 'before_backup' in evidence or evidence.get('before_fingerprint') is not None:
             expected['before_backup'] = f'protected-before-deployment-{label}.zip'

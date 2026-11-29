@@ -2,14 +2,20 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
+import uuid
 import zipfile
-from collections import defaultdict
 from pathlib import Path
 
+from backend import backup_archive
 from backend.common import DomainError, now
-from backend.environment import LedgerProcessLock
+from backend.environment import LedgerProcessLock, config_path, read_config
+
+
+RELEASE_RETENTION_COUNT = 4
+RETIRED_RELEASE = re.compile(r'\.rotation-trash-release-[0-9a-f]{32}')
 
 
 def file_hash(path):
@@ -59,43 +65,97 @@ def safe_path(root, relative):
     return path
 
 
-def retained_releases(root):
-    releases = root / 'runtime/releases'
+def cleanup_locations(root, environment):
+    config = config_path(root, environment)
+    if config.is_file():
+        values = read_config(config)
+        return values['runtime_dir'], values['data_dir'] / 'backups'
+    base = config.parent
+    return base / '.runtime', base / 'data/backups'
+
+
+def retained_releases(root, runtime_dir, backups):
+    installs = safe_path(root, 'runtime/releases')
     current = root / 'runtime/current'
+    pending = root / 'runtime/current.pending'
+    guard = runtime_dir / 'deployment-guard.json'
+    if pending.exists() or pending.is_symlink() or guard.exists() or guard.is_symlink():
+        raise DomainError('部署尚未结束，暂不能清理程序包')
+
     keep = set()
     if current.is_symlink():
-        if current.resolve().parent != releases.resolve():
+        if current.resolve().parent != installs:
             raise DomainError('当前版本指针超出发布目录')
         keep.add(current.resolve().name)
     deploy = root / 'runtime/last-deployment.json'
     if deploy.is_file():
         previous = json.loads(deploy.read_text()).get('previous')
         if previous: keep.add(previous)
-    for record in (root / 'runtime/.runtime/server.json', root / 'local/dev/.runtime/server.json'):
+    dev_runtime, _ = cleanup_locations(root, 'dev')
+    for record in (runtime_dir / 'server.json', dev_runtime / 'server.json'):
         if record.is_file():
-            running = Path(json.loads(record.read_text()).get('root', ''))
-            if running.parent == releases: keep.add(running.name)
-    schemas = defaultdict(list)
+            running = Path(json.loads(record.read_text()).get('root', '')).resolve()
+            if running.parent == installs: keep.add(running.name)
+    command_root = Path(__file__).resolve().parents[1]
+    if command_root.parent == installs:
+        keep.add(command_root.name)
+
     valid = {}
     failed = set()
-    for path in releases.iterdir() if releases.is_dir() else []:
+    for path in installs.iterdir() if installs.is_dir() else []:
         if path.is_symlink() or not path.is_dir(): continue
         manifest = path / 'release.json'
         if manifest.is_file() and not manifest.is_symlink():
             info = json.loads(manifest.read_text())
             if info.get('release') != path.name or not info.get('checks', {}).get('browser'):
                 continue
-            valid[path.name] = info
-            schemas[info['schema']].append((info.get('built_at', ''), path.name))
+            valid[path.name] = info.get('built_at', '')
         elif (path / 'prepare-failed.json').is_file():
             failed.add(path.name)
-    current_schema = valid.get(current.resolve().name, {}).get('schema') if current.is_symlink() else None
-    for schema, values in schemas.items():
-        # Keep recovery software for every historical schema, plus two builds
-        # supporting the current schema. The deployment predecessor is pinned.
-        count = 2 if schema == current_schema else 1
-        keep.update(name for _, name in sorted(values, reverse=True)[:count])
-    return keep, set(valid) | failed
+
+    groups = backup_archive.deployment_backup_groups(backups, runtime_dir)
+    protected_labels = set(list(groups)[:backup_archive.BACKUP_RETENTION_COUNT])
+    deployed = {}
+    for label, evidence in backup_archive.verified_deployments(runtime_dir):
+        for name in (evidence.get('release'), evidence.get('previous')):
+            if not isinstance(name, str) or not name or Path(name).name != name or name in ('.', '..'):
+                continue
+            deployed.setdefault(name, None)
+            if label in protected_labels:
+                keep.add(name)
+
+    built = sorted(valid, key=lambda name: (valid[name], name), reverse=True)
+    for name in [*deployed, *built]:
+        if len(keep & valid.keys()) >= RELEASE_RETENTION_COUNT:
+            break
+        if name in valid:
+            keep.add(name)
+    return keep, set(valid) | failed, set(deployed)
+
+
+def retired_release_paths(installs):
+    return [path for path in sorted(installs.glob('.rotation-trash-release-*'))
+            if RETIRED_RELEASE.fullmatch(path.name) and not path.is_symlink() and path.is_dir()]
+
+
+def remove_release(path):
+    retired = path.with_name(f'.rotation-trash-release-{uuid.uuid4().hex}')
+    path.rename(retired)
+    shutil.rmtree(retired)
+
+
+def rotate_deployed_releases(root, runtime_dir, backups):
+    """Called after deployment acceptance, with the production runtime locked."""
+    root = Path(root).resolve()
+    keep, known, deployed = retained_releases(root, runtime_dir, backups)
+    for path in retired_release_paths(root / 'runtime/releases'):
+        shutil.rmtree(path)
+    deleted = []
+    for name in sorted((known & deployed) - keep):
+        path = safe_path(root, f'runtime/releases/{name}')
+        remove_release(path)
+        deleted.append(name)
+    return deleted
 
 
 def duplicate_pairs(directory):
@@ -130,7 +190,8 @@ def duplicate_pairs(directory):
 
 def make_plan(workspace):
     root = Path(workspace).resolve()
-    keep, known = retained_releases(root)
+    runtime_dir, backups = cleanup_locations(root, 'production')
+    keep, known, deployed = retained_releases(root, runtime_dir, backups)
     candidates = []
 
     def add(path, kind, witness=None):
@@ -145,9 +206,14 @@ def make_plan(workspace):
     for path in sorted(root.glob('local/work/*/native/module-cache')):
         add(path, 'compiler_cache')
     removed = known - keep
+    for path in retired_release_paths(root / 'runtime/releases'):
+        add(path, 'retired_release')
     for name in sorted(removed):
         add(root / 'runtime/releases' / name, 'inactive_release')
-        add(root / 'local/work' / name, 'superseded_verification')
+    for name in sorted((known | deployed) - keep):
+        path = root / 'local/work' / name
+        if (path / 'passed.json').is_file():
+            add(path, 'superseded_verification')
     for location in ('runtime/data/backups', 'local/dev/data/backups'):
         directory = safe_path(root, location)
         if directory.is_dir():
@@ -164,7 +230,8 @@ def apply_plan(workspace, plan):
     root = Path(workspace).resolve()
     if plan.get('format') != 1 or plan.get('workspace') != str(root):
         raise DomainError('清单版本或所属工作区不匹配')
-    with LedgerProcessLock(root / 'runtime/.runtime'):
+    runtime_dir, _ = cleanup_locations(root, 'production')
+    with LedgerProcessLock(runtime_dir):
         current = {r['path']: r for r in make_plan(root)['candidates']}
         requested = plan.get('candidates', [])
         if len({r['path'] for r in requested}) != len(requested):
@@ -179,7 +246,11 @@ def apply_plan(workspace, plan):
             path = safe_path(root, item['path'])
             if inventory(path) != {k: item[k] for k in ('sha256', 'bytes')}:
                 raise DomainError('候选内容在清理期间变化，已停止后续删除')
-            if path.is_dir(): shutil.rmtree(path)
-            else: path.unlink()
+            if item['kind'] == 'inactive_release':
+                remove_release(path)
+            elif path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
             deleted.append(item['path'])
         return {'deleted': deleted, 'bytes': sum(r['bytes'] for r in requested), 'kept_releases': make_plan(root)['kept_releases']}

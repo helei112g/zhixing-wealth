@@ -9,10 +9,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from starlette.responses import FileResponse
 from backend import backup_archive
 from backend.app import create_app
 from backend.common import DomainError, json_dumps
-from backend.environment import claim_environment
+from backend.environment import LedgerProcessLock, claim_environment
 from backend.ledger import Market
 from backend.migration import SCHEMA, migrate, schema_version
 from backend.service import Service
@@ -206,6 +207,102 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(set(backup_archive.manual_archives(self.store.backups)), newest | {active})
         self.service.finish_backup_download(active)
         self.assertEqual(set(backup_archive.manual_archives(self.store.backups)), newest)
+
+    def test_legacy_corrupt_daily_backup_does_not_displace_valid_pairs(self):
+        self.service.notes.save(self.portfolio['id'], self.iid, {
+            'title': '合成笔记', 'body': '保留此正文', 'expected_revision': self.store.state()['revision'],
+        })
+        dates = ('2040-01-01', '2040-01-02', '2040-01-03', '2040-01-04')
+        with patch.object(backup_archive, 'BACKUP_RETENTION_COUNT', 5):
+            for date in dates[:3]:
+                corrupt = self.store.backup(f'auto-{date}', once=True)
+        corrupt.with_suffix('.notes.zip').write_bytes(b'')
+
+        restarted = Store(self.store.directory)
+        restarted.backup(f'auto-{dates[3]}', once=True)
+        self.assertEqual(list(backup_archive.daily_backup_groups(restarted.backups)),
+                         [dates[3], dates[1], dates[0]])
+        rebuilt = restarted.backup(f'auto-{dates[2]}', once=True)
+        self.assertNotEqual(rebuilt, corrupt)
+        self.assertTrue(backup_archive.valid_daily_backup(rebuilt))
+
+    def test_interrupted_daily_publication_is_retried_after_restart(self):
+        label = 'auto-2040-01-02'
+        with patch('backend.store.os.replace', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.store.backup(label, once=True)
+        self.assertNotIn('2040-01-02', backup_archive.daily_backup_groups(self.store.backups))
+        self.assertTrue((self.store.backups / f'{label}.notes.zip.pending').is_file())
+
+        rebuilt = Store(self.store.directory).backup(label, once=True)
+        self.assertEqual(rebuilt.name, f'{label}.sqlite')
+        self.assertTrue(backup_archive.valid_daily_backup(rebuilt))
+        self.assertFalse(list(self.store.backups.glob('*.pending')))
+
+    def test_rotation_retry_recovers_uncommitted_group_and_committed_trash(self):
+        for stage in ('first_move', 'committed'):
+            with self.subTest(stage=stage):
+                dates = ('2040-01-01', '2040-01-02', '2040-01-03', '2040-01-04')
+                with patch.object(backup_archive, 'BACKUP_RETENTION_COUNT', 5):
+                    for date in dates:
+                        newest = self.store.backup(f'auto-{date}', once=True)
+                oldest = self.store.backups / f'auto-{dates[0]}.sqlite'
+                rename = Path.rename
+
+                def stop_after_one_move(path, target):
+                    result = rename(path, target)
+                    if path == oldest:
+                        raise SystemExit
+                    return result
+
+                failure = (patch.object(Path, 'rename', stop_after_one_move) if stage == 'first_move'
+                           else patch.object(backup_archive.shutil, 'rmtree', side_effect=SystemExit))
+                with failure, self.assertRaises(SystemExit):
+                    backup_archive.prune_daily_backups(self.store.backups, newest)
+                self.assertTrue(list(self.store.backups.glob('.rotation-*')))
+
+                Store(self.store.directory).backup(f'auto-{dates[3]}', once=True)
+                self.assertEqual(list(backup_archive.daily_backup_groups(self.store.backups)),
+                                 list(reversed(dates[1:])))
+                self.assertFalse(list(self.store.backups.glob('.rotation-*')))
+                self.assertFalse(oldest.exists())
+                self.assertFalse(oldest.with_suffix('.notes.zip').exists())
+
+    def test_read_only_or_deployment_guard_blocks_persistent_backup(self):
+        before = {self.service.export_backup() for _ in range(3)}
+        runtime = self.root / 'runtime'
+        runtime.mkdir()
+        guard = runtime / 'deployment-guard.json'
+        cases = (
+            dict(read_only=True),
+            dict(deployment_guard_path=guard),
+        )
+        guard.touch()
+        for options in cases:
+            with self.subTest(options=options), TestClient(
+                    create_app(self.store.directory, testing=True, auto_sync=False, **options)) as client:
+                for path in ('/api/backup', '/api/backup?persist_only=true'):
+                    self.assertEqual(client.get(path).status_code, 503)
+                self.assertEqual(set(backup_archive.manual_archives(self.store.backups)), before)
+
+    def test_download_finishing_during_deployment_releases_lease_without_pruning(self):
+        runtime = self.root / 'runtime'
+        runtime.mkdir()
+        guard = runtime / 'deployment-guard.json'
+        app = create_app(self.store.directory, testing=True, auto_sync=False, deployment_guard_path=guard)
+        send_file = FileResponse.__call__
+
+        async def simulate_deployment_start(response, scope, receive, send):
+            with LedgerProcessLock(runtime):
+                guard.touch()
+                await send_file(response, scope, receive, send)
+
+        with TestClient(app) as client, \
+                patch.object(FileResponse, '__call__', simulate_deployment_start), \
+                patch.object(backup_archive, 'prune_manual_archives',
+                             wraps=backup_archive.prune_manual_archives) as prune:
+            self.assertEqual(client.get('/api/backup').status_code, 200)
+            self.assertEqual(prune.call_count, 1)
+            self.assertEqual(app.state.service.active_backup_downloads, set())
 
 
 class CleanupTests(unittest.TestCase):

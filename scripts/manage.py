@@ -210,33 +210,49 @@ def backup(workspace,environment):
     config,values=get_config(workspace,environment)
     target=values['data_dir']/'backups'/('full-'+now().replace(':','-')+'.zip')
     target.parent.mkdir(parents=True,exist_ok=True)
-    if health(values):
-        with tempfile.TemporaryDirectory(prefix='download-', dir=target.parent) as staging:
-            download = Path(staging) / 'backup.zip'
-            url = f"http://127.0.0.1:{values['port']}/api/backup"
-            with urllib.request.urlopen(url, timeout=120) as response, download.open('xb') as handle:
+    if found := health(values):
+        if found.get('read_only'):
+            raise DomainError('只读验收或部署期间暂不接受备份导出')
+        url = f"http://127.0.0.1:{values['port']}/api/backup?persist_only=true"
+        with urllib.request.urlopen(url, timeout=120) as response:
+            content_type = response.headers.get('Content-Type', '').split(';', 1)[0]
+            if content_type == 'application/json':
+                result = json.load(response)
+                archive = Path(result['backup'])
+                if (archive.parent != target.parent or not backup_archive.MANUAL_ARCHIVE_NAME.fullmatch(archive.name)
+                        or not backup_archive.regular_file_identity(archive)
+                        or not re.fullmatch(r'[0-9a-f]{64}', result['sha256'])):
+                    raise DomainError('服务返回的备份已轮转或归档信息不完整')
+                return result
+
+            # Older installed services ignore persist_only and return ZIP bytes.
+            with tempfile.TemporaryDirectory(prefix='download-', dir=target.parent) as staging:
+                download = Path(staging) / 'backup.zip'
                 expected_size = response.getheader('Content-Length')
-                shutil.copyfileobj(response, handle, COPY_CHUNK_BYTES)
-            size = download.stat().st_size
-            if expected_size is not None and (not expected_size.isdecimal() or int(expected_size) != size):
-                raise DomainError('完整备份下载长度不符，请重新导出')
-            checksum = file_sha256(download)
-            for saved in backup_archive.manual_archives(target.parent):
+                with download.open('xb') as handle:
+                    shutil.copyfileobj(response, handle, COPY_CHUNK_BYTES)
+                size = download.stat().st_size
+                if expected_size is not None and (not expected_size.isdecimal() or int(expected_size) != size):
+                    raise DomainError('完整备份下载长度不符，请重新导出')
+                checksum = file_sha256(download)
+                for saved in backup_archive.manual_archives(target.parent):
+                    try:
+                        if saved.stat().st_size == size and file_sha256(saved) == checksum:
+                            return {'backup': str(saved), 'sha256': checksum}
+                    except FileNotFoundError:
+                        continue
                 try:
-                    if saved.stat().st_size == size and file_sha256(saved) == checksum:
-                        return {'backup': str(saved), 'sha256': checksum}
-                except FileNotFoundError:
-                    continue  # The running instance may rotate an older download.
-            try:
-                with zipfile.ZipFile(download) as archive:
-                    if archive.testzip() is not None:
-                        raise DomainError('完整备份下载校验失败，请重新导出')
-            except zipfile.BadZipFile:
-                raise DomainError('完整备份下载校验失败，请重新导出') from None
-            os.link(download, target)
-            return {'backup': str(target), 'sha256': checksum}
+                    with zipfile.ZipFile(download) as archive:
+                        if archive.testzip() is not None:
+                            raise DomainError('完整备份下载校验失败，请重新导出')
+                except zipfile.BadZipFile:
+                    raise DomainError('完整备份下载校验失败，请重新导出') from None
+                os.link(download, target)
+                return {'backup': str(target), 'sha256': checksum}
     from maintenance import snapshot
-    with LedgerProcessLock(values['data_dir']):
+    with LedgerProcessLock(values['runtime_dir']), LedgerProcessLock(values['data_dir']):
+        if environment == 'production' and (values['runtime_dir'] / 'deployment-guard.json').exists():
+            raise DomainError('只读验收或部署期间暂不接受备份导出')
         result = snapshot(values['data_dir'], target)
         backup_archive.prune_manual_archives(target.parent, in_use={target})
         return result
@@ -422,12 +438,13 @@ def apply(workspace,name,*,rollback=False):
                 if launcher.returncode==0:result['launchers']=json.loads(launcher.stdout)
                 else:result['launchers_warning']='正式服务已启动，但应用入口更新失败：'+launcher.stderr.strip()
             try:
+                backup_archive.recover_backup_rotations(values['data_dir']/'backups', kind='deployment')
                 groups = backup_archive.deployment_backup_groups(values['data_dir']/'backups', values['runtime_dir'])
                 if label not in groups:
                     raise DomainError('本轮保护备份未成组，已跳过发布备份轮转')
                 for old_label in list(groups)[backup_archive.BACKUP_RETENTION_COUNT:]:
                     if old_label != label:
-                        backup_archive.remove_backup_group(groups[old_label])
+                        backup_archive.remove_backup_group(groups[old_label], kind='deployment')
             except (DomainError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 result['backup_retention_warning'] = str(exc)
             return result

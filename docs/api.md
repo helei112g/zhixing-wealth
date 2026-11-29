@@ -249,7 +249,7 @@ HTTP 403：同源/会话不匹配，重新建会话，不放宽校验。409：�
 
 交易 facts 增加 `unit_after_costs` 和 `unit_after_costs_label`：买入/再投为含费税每份成本，卖出为扣费税每份净回款；与 `unit_price`（未含费税）并列。不适用时为 null，不据此把分红扣税重复加入再投成本。
 
-完整备份 ZIP 与解压后的 SQLite 上限均为 5 GiB，由 `capabilities.storage.max_full_backup_bytes` 提供字节数。`GET /api/backup` 流式下载 ZIP，本机保留最近 3 次手工完整备份。恢复大文件使用二进制 ZIP 请求，服务逐块接收，不经 Base64。恢复会验证校验码、数据库与账务，并返回 `preserved_backup`。真实备份演练必须指向独立数据目录和代码副本；恢复提升revision，原预览应废弃并重新读取。
+完整备份 ZIP 与解压后的 SQLite 上限均为 5 GiB，由 `capabilities.storage.max_full_backup_bytes` 提供字节数。`GET /api/backup` 流式下载 ZIP，本机保留最近 3 次手工完整备份。使用 `persist_only=true` 时，服务完成本地归档及轮转后返回 `backup` 路径与 `sha256`。正式只读验收及部署期间，两个模式都返回 HTTP 503。恢复大文件使用二进制 ZIP 请求，服务逐块接收，不经 Base64。恢复会验证校验码、数据库与账务，并返回 `preserved_backup`。真实备份演练必须指向独立数据目录和代码副本；恢复提升revision，原预览应废弃并重新读取。
 
 ## 投资笔记（0.6.6）
 

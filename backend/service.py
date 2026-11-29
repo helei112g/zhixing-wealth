@@ -1315,10 +1315,11 @@ class Service:
             backup_archive.prune_manual_archives(self.store.backups, in_use=self.active_backup_downloads | {target})
             return target
 
-    def finish_backup_download(self, path):
+    def finish_backup_download(self, path, *, prune=True):
         with self.store.lock:
             self.active_backup_downloads.discard(path)
-            backup_archive.prune_manual_archives(self.store.backups, in_use=self.active_backup_downloads)
+            if prune:
+                backup_archive.prune_manual_archives(self.store.backups, in_use=self.active_backup_downloads)
 
     def backup_download(self):
         with self.store.lock:

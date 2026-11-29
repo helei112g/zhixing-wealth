@@ -7,12 +7,12 @@ import os
 import secrets
 import tempfile
 import traceback
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
 
 from anyio import CancelScope
-from fastapi import FastAPI, Request, Query
+from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -30,7 +30,7 @@ from .api_models import (HoldingLabelRequest, PurchasePlanRequest, PurchasePlanD
 from .api_models import InstrumentDetail, InstrumentNameRequest, DashboardResponse, PortfolioOverviewResponse
 from .research.metrics import PRIMARY_VALUATIONS, VALUATION_GROUPS
 
-from .environment import LABELS, claim_environment, cookie_name, workspace_for
+from .environment import LABELS, LedgerProcessLock, claim_environment, cookie_name, workspace_for
 from .version import VERSION, NAME, release_info
 
 from .family_api import NotificationCommand
@@ -40,10 +40,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class BackupDownloadResponse(FileResponse):
-    def __init__(self, service):
-        self.service = service
-        self.archive = service.export_backup(for_download=True)
-        super().__init__(self.archive, media_type='application/zip',
+    def __init__(self, archive, finish):
+        self.finish = finish
+        super().__init__(archive, media_type='application/zip',
                          filename=f'portfolio-backup-{today()}.zip',
                          headers={'Content-Encoding': 'identity'})
 
@@ -52,7 +51,7 @@ class BackupDownloadResponse(FileResponse):
             await super().__call__(scope, receive, send)
         finally:
             with CancelScope(shield=True):
-                await run_in_threadpool(self.service.finish_backup_download, self.archive)
+                await run_in_threadpool(self.finish, self.path)
 
 
 def create_app(data_dir=None, *, testing=False, auto_sync=True, frontend_directory=None, environment=None,
@@ -76,6 +75,28 @@ def create_app(data_dir=None, *, testing=False, auto_sync=True, frontend_directo
 
     def writes_blocked():
         return read_only or (guard_path is not None and guard_path.exists())
+
+    @contextmanager
+    def backup_write_access():
+        blocked = HTTPException(status_code=503, detail='只读验收或部署期间暂不接受备份导出')
+        with store.lock, ExitStack() as locks:
+            if writes_blocked():
+                raise blocked
+            if guard_path is not None:
+                try:
+                    locks.enter_context(LedgerProcessLock(guard_path.parent))
+                except DomainError:
+                    raise blocked from None
+            if writes_blocked():
+                raise blocked
+            yield
+
+    def finish_backup_download(path):
+        try:
+            with backup_write_access():
+                service.finish_backup_download(path)
+        except HTTPException:
+            service.finish_backup_download(path, prune=False)
 
     from .research.service import ResearchService
     from .research.api import router as research_router
@@ -620,9 +641,14 @@ def create_app(data_dir=None, *, testing=False, auto_sync=True, frontend_directo
         return Response(service.csv_export(portfolio_id), media_type='text/csv; charset=utf-8',
                         headers={'Content-Disposition': 'attachment; filename="portfolio-transactions.csv"'})
 
-    @app.get('/api/backup', response_class=FileResponse, summary='下载完整备份ZIP，最大5 GiB')
-    def backup():
-        return BackupDownloadResponse(service)
+    @app.get('/api/backup', response_class=FileResponse, summary='导出完整备份ZIP，最大5 GiB',
+             responses={200: {'content': {'application/zip': {}, 'application/json': {}}}})
+    def backup(persist_only: bool = False):
+        with backup_write_access():
+            archive = service.export_backup(for_download=not persist_only)
+            if persist_only:
+                return JSONResponse({'backup': str(archive), 'sha256': backup_archive.file_sha256(archive)})
+        return BackupDownloadResponse(archive, finish_backup_download)
 
     def restore_archive(content):
         with research.worker_lock, store.lock:

@@ -2,15 +2,19 @@
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
+import sqlite3
 import stat
 import tempfile
 import zipfile
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 from .common import DomainError, json_dumps, now
+from .notes import references
 
 MAX_BACKUP_BYTES = 5 * 1024 ** 3
 COPY_CHUNK_BYTES = 1024 ** 2
@@ -23,12 +27,47 @@ MIGRATION_ARCHIVE_NAME = re.compile(rf'protected-upgrade-{BACKUP_TIMESTAMP}\.zip
 LOGGER = logging.getLogger(__name__)
 
 
+def regular_file_identity(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(info.st_mode):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=64)
+def _valid_daily_backup(database, notes, database_identity, notes_identity):
+    try:
+        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)
+        try:
+            db.row_factory = sqlite3.Row
+            if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+                return False
+            paths = references(db)
+        finally:
+            db.close()
+        with zipfile.ZipFile(notes) as archive:
+            names = archive.namelist()
+            return len(names) == len(paths) and set(names) == paths and archive.testzip() is None
+    except (OSError, sqlite3.DatabaseError, DomainError, zipfile.BadZipFile, RuntimeError):
+        return False
+
+
+def valid_daily_backup(database):
+    notes = database.with_suffix('.notes.zip')
+    database_identity = regular_file_identity(database)
+    notes_identity = regular_file_identity(notes)
+    return bool(database_identity and notes_identity and
+                _valid_daily_backup(database, notes, database_identity, notes_identity))
+
+
 def daily_backup_groups(directory):
     groups = defaultdict(list)
     for database in sorted(directory.glob('auto-*.sqlite')):
         match = DAILY_BACKUP_NAME.fullmatch(database.name)
         notes = database.with_suffix('.notes.zip')
-        if match and all(p.is_file() and not p.is_symlink() for p in (database, notes)):
+        if match and valid_daily_backup(database):
             groups[match[1]].extend((database, notes))
     return dict(sorted(groups.items(), reverse=True))
 
@@ -75,30 +114,60 @@ def deployment_backup_groups(directory, runtime_dir):
     return groups
 
 
-def remove_backup_group(paths):
-    """Stage one recovery point together and roll back moves on failure."""
-    staging = Path(tempfile.mkdtemp(prefix='.rotation-', dir=paths[0].parent))
-    moved = []
+def recover_daily_writes(directory):
+    for pending in directory.glob('auto-*.notes.zip.pending'):
+        database = pending.with_name(pending.name.removesuffix('.notes.zip.pending') + '.sqlite')
+        notes = database.with_suffix('.notes.zip')
+        if (DAILY_BACKUP_NAME.fullmatch(database.name) and regular_file_identity(pending)
+                and not notes.exists() and not notes.is_symlink()):
+            if regular_file_identity(database):
+                database.unlink()
+            pending.unlink()
+
+
+def _restore_rotation(staging):
+    for saved in staging.iterdir():
+        target = staging.parent / saved.name
+        if not regular_file_identity(saved) or target.exists() or target.is_symlink():
+            raise OSError('备份轮转暂存文件冲突，已保留恢复材料')
+        saved.rename(target)
+    staging.rmdir()
+
+
+def recover_backup_rotations(directory, *, kind):
+    for staging in directory.glob(f'.rotation-{kind}-*'):
+        if staging.is_dir() and not staging.is_symlink():
+            _restore_rotation(staging)
+    for trash in directory.glob(f'.rotation-trash-{kind}-*'):
+        if trash.is_dir() and not trash.is_symlink():
+            shutil.rmtree(trash)
+
+
+def remove_backup_group(paths, *, kind):
+    """Commit the whole rotation through a directory rename before deleting its files."""
+    staging = Path(tempfile.mkdtemp(prefix=f'.rotation-{kind}-', dir=paths[0].parent))
+    trash = staging.with_name(staging.name.replace('.rotation-', '.rotation-trash-', 1))
     try:
         for path in paths:
             path.rename(staging / path.name)
-            moved.append(path)
+        staging.rename(trash)
     except OSError:
-        for path in reversed(moved):
-            (staging / path.name).rename(path)
-        staging.rmdir()
+        _restore_rotation(staging)
         raise
-    shutil.rmtree(staging)
+    shutil.rmtree(trash)
 
 
 def prune_daily_backups(directory, created):
     try:
+        recover_backup_rotations(directory, kind='daily')
         groups = daily_backup_groups(directory)
         for paths in list(groups.values())[BACKUP_RETENTION_COUNT:]:
             if created not in paths:
-                remove_backup_group(paths)
+                remove_backup_group(paths, kind='daily')
     except OSError:
         LOGGER.warning('日常自动备份轮转未完成，已保留新备份', exc_info=True)
+        return False
+    return True
 
 
 def prune_manual_archives(directory, *, in_use=()):

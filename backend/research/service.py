@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime,timedelta
 from ..backup_archive import check_database_capacity
 from ..common import ConflictError, DomainError, day, dec, ds, json_dumps, now, today, wire
-from . import providers,price_chunks
+from . import lixinger, providers, price_chunks
 from .snapshots import encode,decode
 from .validation import validate as validate_snapshot,public_url
 from .updates import AUTOMATIC_SCOPES, UpdateJobs,SCOPES,MODULES
@@ -146,7 +146,8 @@ class ResearchService:
             # modules. Compare their actual observations, retaining the originals.
             def observed(v):
                 if module=='index_financials': dates=[r['date'] for r in v.get('rows',[])]
-                elif module=='market_activity': dates=[r['date'] for rows in v.get('series',{}).values() for r in rows]
+                elif module == 'market_activity':
+                    dates = [r['date'] for rows in v.get('series', {}).values() for r in rows if lixinger.has_activity(r)]
                 elif module=='historical_memberships': dates=[b['period'] for b in v.get('baskets',[]) if b.get('members')]
                 else:return v.get('effective_date')
                 return max(dates,default=None)

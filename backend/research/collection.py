@@ -179,7 +179,8 @@ class Collection:
                                  and not set(lixinger.MARGIN_RATIO_FIELDS).issubset(old.get('margin_ratio_fields', ())))
         full = (full or needs_finance_backfill or needs_margin_backfill or not old or old.get('provider_id') != 'lixinger' or not state.get('last_reconciled')
                 or bool(needs_valuation_backfill) or state.get('generation') != p.get('collection_generation', 0))
-        if not full and old.get('effective_date'):
+        incremental_activity = module == 'market_activity' and not full
+        if not full and module != 'market_activity' and old.get('effective_date'):
             start = max(start, str(day(old['effective_date']) - timedelta(days=15)))
         # Only resume checkpoints for the same mode and configured range.
         if (state.get('phase') == 'collecting' and state.get('generation') == p.get('collection_generation', 0)
@@ -194,7 +195,10 @@ class Collection:
         independent_valuation = module == 'valuations' and providers.has_lixinger_pe_pb(p)
         if module != 'index_info' and not info and not independent_valuation:
             raise DomainError('请先更新指数基本信息并核验地区、币种及编制方，再采集其他理杏仁模块')
-        calls = lixinger.request_plan(p, module, start, end, info)
+        calls = lixinger.request_plan(p, module, start, end, info,
+                                      previous_activity=old if incremental_activity else None)
+        if incremental_activity and calls:
+            start = min(call['params']['startDate'] for call in calls)
         if not full and module == 'historical_memberships':
             # Revisit old baskets only during explicit reconciliation.
             last_period=max((b['period'] for b in (old or {}).get('baskets',[])),default='')
@@ -434,7 +438,21 @@ def merge(old, new, full, requested_range=None):
     dated_rows=next(iter(new.get('rows',[]) or old.get('rows',[])),{})
     if 'rows' in new and 'date' in dated_rows: out['rows'] = combine(old.get('rows', []), new['rows'])
     if 'activity_rows' in new: out['activity_rows'] = combine(old.get('activity_rows', []), new['activity_rows'])
-    if 'series' in new:
+    if 'margin' in new.get('series', {}):
+        observed = {name: [row for row in rows if lixinger.has_activity(row)]
+                    for name, rows in new['series'].items()}
+        if not any(observed.values()):
+            raise DomainError('资金数据未返回有效观测，保留已有历史')
+        for name, rows in observed.items():
+            prior = old.get('series', {}).get(name, [])
+            previous = [row for row in prior if lixinger.has_activity(row)]
+            if not full and not rows:
+                # A skipped or not-yet-published series must not block the other one.
+                out['series'][name] = previous
+            else:
+                out['series'][name] = combine(previous, rows)
+        out['effective_date'] = max(rows[-1]['date'] for rows in out['series'].values() if rows)
+    elif 'series' in new:
         for metric, methods in new['series'].items():
             if isinstance(methods, list): out['series'][metric] = combine(old.get('series', {}).get(metric, []), methods)
             else:

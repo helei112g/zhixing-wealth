@@ -20,6 +20,8 @@ description: 在知行财富按主估值指标筛选指数并排序，读取指�
 - 先读 `GET /api/data-updates/history?area=research` 和现有订阅。单指数增量用 `refresh_index(index_id, request_id)`，或按 `capabilities.data_updates.current_index` 提交精确的 `targets` 与 `scopes`。按来源更新使用详情的 `collection.resources`。H11136 可单独提交 `valuations` 资源更新 PE/PB。全量校准须在授权范围内按 API 的 full 约定提交。暂停保留历史。
 - 使用稳定的 `request_id` 提交，按 `GET /api/data-updates/jobs/JOB_ID` 核对终态、各模块观测日和失败原因。结果未知先查任务并保留原 ID 和负载。确认失败后获授权精确重试时使用新 ID 和原失败项 `resource`。本机只统计调用尝试，供应商权限或额度阻断需单独核对。
 
+指数资金活动用详情的 `market_activity.margin` 和 `market_activity.northbound` 分别核实两融交易日与北向持仓披露期。北向自 2024-08-16 起按季披露，增量跳过尚无新季末的查询。仅补刷指数资金活动时从 `collection.resources` 选择 `scope=valuations`、`module=market_activity` 的精确资源。
+
 历史现金流按对应年末历史估值记录行业区分金融公司；`excluded_unknown_industry` 非零时不可宣称完整覆盖。历史行业与财报均为当前可得版本，不属于严格PIT。
 
 财务优先用理杏仁历史各期成分直接汇总，按年度/一季度/半年/三季度分别读取；不要用今天的成分回填历史。t_r是回溯值，t_y2y才是同比。涨跌 changes.monthly 为月初前最近有效收盘至最新值的变化。

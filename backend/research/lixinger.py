@@ -97,13 +97,56 @@ def valuation_metrics(profile):
     return {metric: METRICS[metric] for metric in ('pe', 'pb')} if providers.has_lixinger_pe_pb(profile) else METRICS
 
 
-def request_plan(profile, module, start, end, info=None):
+def has_activity(row):
+    """The provider can return a trading date with every amount still null."""
+    return any(value is not None for key, value in row.items() if key != 'date')
+
+
+def last_activity_date(rows):
+    return next((row['date'] for row in reversed(rows) if has_activity(row)), None)
+
+
+def activity_plan(code, start, end, previous):
+    margin_start = north_start = start
+    if previous is not None:
+        series = previous.get('series', {})
+        prior_end = previous.get('coverage', {}).get('requested_end')
+        margin_date = last_activity_date(series.get('margin', [])) or prior_end
+        if margin_date:
+            margin_start = max(start, str(day(margin_date) - timedelta(days=15)))
+
+        north_date = last_activity_date(series.get('northbound', []))
+        if north_date:
+            north_start = max(start, str(day(north_date) + timedelta(days=1)))
+        elif prior_end:
+            # With no holdings yet, revisit the previous quarter for late publication.
+            quarters = periods(str(day(prior_end) + timedelta(days=1)), start)
+            if quarters:
+                north_start = quarters[-1]
+
+    calls = []
+    for first, last in ranges(margin_start, end):
+        calls.append(dict(endpoint='cn/index/margin-trading-and-securities-lending', kind='margin',
+                          params=dict(stockCode=code, startDate=first, endDate=last)))
+    # Before the change to quarterly disclosure, northbound observations were daily.
+    if previous is not None and north_start >= '2024-08-16':
+        if not periods(str(day(end) + timedelta(days=1)), north_start):
+            return calls
+    for first, last in ranges(north_start, end):
+        calls.append(dict(endpoint='cn/index/mutual-market', kind='northbound',
+                          params=dict(stockCode=code, startDate=first, endDate=last)))
+    return calls
+
+
+def request_plan(profile, module, start, end, info=None, *, previous_activity=None):
     code = profile['code']; base = dict(stockCode=code)
     pe_pb_only = providers.has_lixinger_pe_pb(profile)
     if profile.get('exposure') == 'overseas' and not (pe_pb_only and module == 'valuations'):
         raise DomainError('该跨市场指数的理杏仁模块尚未核验；保留原有快照')
     if module == 'index_info':
         return [dict(endpoint='cn/index', params=dict(stockCodes=[code]), kind='info')]
+    if module == 'market_activity':
+        return activity_plan(code, start, end, previous_activity)
     if module in ('memberships', 'historical_memberships'):
         ends = periods(end, max(start, profile['launch'], str(years_before(end, 10)))) if module == 'historical_memberships' else [str(day(end).replace(day=1)-timedelta(days=1))]
         calls = []
@@ -132,9 +175,6 @@ def request_plan(profile, module, start, end, info=None):
             if not pe_pb_only:
                 fields.extend(ACTIVITY)
             calls.append(dict(endpoint='cn/index/fundamental', params=dict(stockCodes=[code], startDate=a, endDate=b, metricsList=fields), kind='fundamental'))
-        elif module == 'market_activity':
-            calls.extend([dict(endpoint='cn/index/margin-trading-and-securities-lending', params=args, kind='margin'),
-                          dict(endpoint='cn/index/mutual-market', params=args, kind='northbound')])
         else:
             raise DomainError('该模块需要已核验的公司级来源')
     return calls

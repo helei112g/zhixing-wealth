@@ -354,6 +354,81 @@ class CollectionTests(unittest.TestCase):
         with self.store.connection() as db:
             validate_backup(db)
 
+    def test_activity_updates_daily_margin_between_quarterly_disclosures(self):
+        iid = self.r.collection.save('000905', ['market_activity'], '2026-09-01', True, self.r.revision())['id']
+        self.r.collection.collect(iid, 'index_info', '2026-11-06')
+        old = self.r.collection.collect(iid, 'market_activity', '2026-11-06')
+        self.calls.clear()
+
+        current = self.r.collection.collect(iid, 'market_activity', '2026-12-11')
+        self.assertEqual([endpoint for endpoint, _ in self.calls], ['cn/index/margin-trading-and-securities-lending'])
+        self.assertEqual(self.calls[0][1]['startDate'], '2026-10-22')
+        self.assertEqual(current['effective_date'], '2026-12-11')
+        self.assertEqual(current['series']['northbound'], old['series']['northbound'])
+        self.assertEqual(current['series']['northbound'][-1]['date'], '2026-09-30')
+        self.assertEqual(current['series']['margin'][:len(old['series']['margin'])], old['series']['margin'])
+        self.assertEqual(current['update_difference']['added'], 25)
+        self.assertEqual(self.r.detail(iid)['market_activity'], current['series'])
+
+    def test_late_quarter_retries_independently_of_margin_and_keeps_full_checks(self):
+        iid = self.r.collection.save('000905', ['market_activity'], '2026-09-01', True, self.r.revision())['id']
+        self.r.collection.collect(iid, 'index_info', '2026-12-21')
+        old = self.r.collection.collect(iid, 'market_activity', '2026-12-21')
+
+        def delayed(endpoint, params, **kwargs):
+            if endpoint == 'cn/index/mutual-market':
+                return []
+            return transport(endpoint, params)[1]['data']
+
+        with patch.object(self.r.access, 'request', side_effect=delayed):
+            interim = self.r.collection.collect(iid, 'market_activity', '2027-01-20')
+            self.assertEqual(interim['series']['northbound'], old['series']['northbound'])
+            self.assertEqual(interim['effective_date'], '2027-01-20')
+            with self.assertRaisesRegex(DomainError, '空数据'):
+                self.r.collection.collect(iid, 'market_activity', '2027-01-21', full=True)
+            self.assertEqual(self.r.module(iid, 'market_activity')['snapshot_id'], interim['snapshot_id'])
+
+        self.calls.clear()
+        current = self.r.collection.collect(iid, 'market_activity', '2027-01-22')
+        starts = {endpoint: params['startDate'] for endpoint, params in self.calls}
+        self.assertEqual(starts['cn/index/margin-trading-and-securities-lending'], '2027-01-05')
+        self.assertEqual(starts['cn/index/mutual-market'], '2026-10-01')
+        self.assertEqual([row['date'] for row in current['series']['northbound']], ['2026-09-30', '2026-12-31'])
+
+    def test_activity_skips_null_dates_and_keeps_valid_zero_and_independent_cursors(self):
+        iid = self.r.collection.save('000905', ['market_activity'], '2026-09-01', True, self.r.revision())['id']
+        self.r.collection.collect(iid, 'index_info', '2026-12-11')
+        old = self.r.collection.collect(iid, 'market_activity', '2026-12-11')
+        # Older snapshots included dates for which the provider had no values yet.
+        old['series']['margin'].append(dict(date='2026-12-14', financingBalance=None))
+        self.r.publish(iid, 'market_activity', dict(old, effective_date='2026-12-14'))
+
+        def only_north(endpoint, params, **kwargs):
+            if endpoint == 'cn/index/mutual-market':
+                return [dict(date='2026-12-31', shareholdingsMoney=0)]
+            return [dict(date='2027-01-05', financingBalance=None)]
+
+        with patch.object(self.r.access, 'request', side_effect=only_north):
+            updated = self.r.collection.collect(iid, 'market_activity', '2027-01-05')
+        self.assertEqual(updated['effective_date'], '2026-12-31')
+        self.assertEqual(updated['series']['margin'][-1]['date'], '2026-12-11')
+        self.assertEqual(updated['series']['northbound'][-1]['shareholdingsMoney'], '0')
+        self.calls.clear()
+        result = self.r.collection.collect(iid, 'market_activity', '2027-01-06')
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][1]['startDate'], '2026-11-26')
+        self.assertEqual(result['series']['northbound'], updated['series']['northbound'])
+        self.assertEqual(result['effective_date'], '2027-01-06')
+
+    def test_completely_empty_activity_increment_keeps_published_snapshot(self):
+        iid = self.add(['market_activity'])
+        self.r.collection.collect(iid, 'index_info', '2026-11-04')
+        old = self.r.collection.collect(iid, 'market_activity', '2026-11-04')
+        with patch.object(self.r.access, 'request', return_value=[dict(date='2026-11-05')]):
+            with self.assertRaisesRegex(DomainError, '未返回有效观测'):
+                self.r.collection.collect(iid, 'market_activity', '2026-11-05')
+        self.assertEqual(self.r.module(iid, 'market_activity')['snapshot_id'], old['snapshot_id'])
+
     def test_checkpoint_resume_after_transport_failure_does_not_repeat_successful_shard(self):
         iid = self.add(['market_activity'])
         self.r.collection.collect(iid, 'index_info', '2026-11-04')

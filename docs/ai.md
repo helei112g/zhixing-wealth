@@ -135,6 +135,8 @@ Token只能由用户在本机「研究工具 → 数据管理 → 理杏仁数�
 
 `research_source_check(index_id, analysis_id)` 仅在明确授权联网核验时调用；先以mcw价格口径读取analysis_id，结果保存在独立官方参考快照，不改变理杏仁历史或估值分母映射。
 
+指数详情的 `market_activity` 分别记录日频两融与北向持仓。通过 `collection.resources` 选择该模块增量补刷，按各序列有效日期核对。北向按季披露期间，暂时没有新观测时保留上期，日频两融仍可更新。
+
 ## 市场水位
 
 使用`market_waterlevel(method='mcw', asof=None, facts=True)`或`GET /api/market-waterlevel/facts`读取版本化事实。指数估值来自现有理杏仁快照；全市场估值来自理杏仁 A股全指1000002，按请求选择估值方法。两综指、宏观与债券来自公开来源。comparisons提供两综指共同基准月及对齐说明，完整dashboard包含曲线。GET读取本地数据。先核对asof、实际观测日、来源、method_version、窗口样本、状态和缺口，再解释历史位置。

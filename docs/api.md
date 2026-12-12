@@ -416,6 +416,8 @@ GET /api/notifications返回missing_requests：每项含id、schedule_id、item_
 
 `valuation_position.windows.{5,10}` 分别给出主指标的估值位置和分级。股息率位置等于 1 减原始分位，PE、PB、PS 使用原始分位。grade 依次为 low（≤0.2）、fair_low（>0.2 且 ≤0.5）、fair_high（>0.5 且 <0.8）、high（≥0.8）。历史或数据不足时对应窗口的 rank、grade 为 null；未分类时 valuation_position 为 null。
 
+指数的 `market_activity` 返回 `margin` 和 `northbound` 两条序列。增量按两融交易日和北向披露季度分别补取，暂无新增观测的序列保留历史。任务的 `date` 取合并后的最新有效观测日，核对各序列时分别读取实际日期。全量校准仍校验历史覆盖。
+
 指数资源模块分别归入原六个scope：index_prices含index_info/price/total_return/volatility；volatility随境内指数价格日线订阅采集，也可精确重试；memberships含memberships/historical_memberships；valuations含valuations/market_activity/stock_valuations；financials含index_financials/financials/historical_financials。只更新订阅模块，原行情与汇率scope独立。
 
 历史篮子现金流以对应年末前7天内最近历史估值记录的行业排除金融公司；历史行业按期间与公司缓存，不沿用当前名单行业。`excluded_unknown_industry` 记录未核验家数，存在未核验行业时不认定完整覆盖、不计算同比；行业和财报均为当前可得历史版本，不声称严格PIT。

@@ -19,10 +19,11 @@ SHOWCASE_IMAGES = {f'docs/images/{name}.jpg' for name in (
     'assets-overview', 'asset-trends', 'income', 'portfolio-returns', 'portfolio-overview', 'holdings',
     'holding-analysis', 'investment-notes', 'index-library', 'index-observatory', 'market-activity')}
 STATIC |= SHOWCASE_IMAGES | {'.github/pull_request_template.md'}
-SKILLS = {'zhixing-assets', 'zhixing-portfolios', 'zhixing-notes', 'zhixing-research', 'zhixing-convertible'}
+SKILLS = {'zhixing-assets', 'zhixing-portfolios', 'zhixing-notes', 'zhixing-research', 'zhixing-convertible', 'zhixing-trade-management'}
 STATIC |= {f'.agents/skills/{name}/{part}' for name in SKILLS for part in ('SKILL.md','agents/openai.yaml')}
 STATIC |= {f'.agents/skills/zhixing-convertible/{part}' for part in (
     'references/method.md', 'scripts/analyze.py', 'scripts/history.py', 'scripts/snapshots.py')}
+STATIC |= {f'.agents/skills/zhixing-trade-management/scripts/{part}' for part in ('review.py', 'rules.py')}
 FRONTEND = {'package.json','package-lock.json','index.html','tsconfig.json','tsconfig.app.json','tsconfig.node.json','vite.config.ts'}
 
 

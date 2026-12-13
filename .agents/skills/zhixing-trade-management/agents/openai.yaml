@@ -1,0 +1,4 @@
+interface:
+  display_name: "知行财富买卖管理"
+  short_description: "按组合策略、仓位、市场水位、估值和回撤筛选买卖机会，过滤重复买入提醒"
+  default_prompt: "使用 $zhixing-trade-management 只读检查各组合的持仓和计划，区分买入、卖出与观察，缺少机会时直接提示持有。"

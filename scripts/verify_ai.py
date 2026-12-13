@@ -32,7 +32,7 @@ def main():
         check(saved['revision']==body['expected_revision']+1,operation+' uses reviewed revision')
         return saved['result'],body
     cap=client.request('/api/capabilities')
-    check(set(cap['skills'])=={'zhixing-assets','zhixing-portfolios','zhixing-notes','zhixing-research','zhixing-convertible'},'all five project skills are discoverable')
+    check(set(cap['skills'])=={'zhixing-assets','zhixing-portfolios','zhixing-notes','zhixing-research','zhixing-convertible','zhixing-trade-management'},'all six project skills are discoverable')
     check(cap['family']['comparison']['history_curve']=='previous','AI history default agrees with UI and endpoint')
     check(cap['family']['notification_scheduling']==dict(mode='single_next',max_pending=1,same_time='combined',continuation_requires_service=True),
           'AI discovers one-slot scheduling and its service requirement')

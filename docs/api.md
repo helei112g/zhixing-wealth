@@ -434,7 +434,7 @@ GET /api/notifications返回missing_requests：每项含id、schedule_id、item_
 
 ## 机器契约与版本号
 
-`capabilities.skills`列出五项项目技能（含只读的可转债基金研究）；`concurrency.domains`区分账本、研究、更新设置的读取入口及原版本字段。`family.comparison.history_curve=previous`与接口默认一致，yoy只在显式要求同比时使用。更新任务的request_id是受理凭据，不是通用账本幂等键。
+`capabilities.skills`列出六项项目技能（含只读的买卖管理和可转债基金研究）；`concurrency.domains`区分账本、研究、更新设置的读取入口及原版本字段。`family.comparison.history_curve=previous`与接口默认一致，yoy只在显式要求同比时使用。更新任务的request_id是受理凭据，不是通用账本幂等键。
 
 OpenAPI明确列出dashboard的full/summary、持仓分布的holdings/assets、研究basis/method/window/part的可选值。DashboardResponse公开CapitalSummary、HoldingSnapshot、PlanFunding，保留其他已有响应字段；数值保持Decimal字符串，未知保持null。ScenarioRequest/ScenarioResult区分输入change_ratio（比例）与curve[].change_pct（百分数）。409为版本或同request_id负载冲突，422为输入或业务口径不成立。
 

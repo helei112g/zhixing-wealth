@@ -112,7 +112,7 @@ class AIEnvironmentTests(unittest.TestCase):
         init_daily_workspace.initialize(daily, workspace)
         self.assertEqual({p.name for p in daily.iterdir()}, {'AGENTS.md', 'zhixing'})
         guide = (daily/'AGENTS.md').read_text()
-        for name in ('assets', 'portfolios', 'notes', 'research', 'convertible'):
+        for name in ('assets', 'portfolios', 'notes', 'research', 'convertible', 'trade-management'):
             self.assertIn(str(current / f'.agents/skills/zhixing-{name}/SKILL.md'), guide)
         def run(*args):
             return subprocess.run([str(daily/'zhixing'), *args], cwd=self.root,

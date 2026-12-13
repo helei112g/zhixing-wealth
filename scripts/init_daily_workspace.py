@@ -79,6 +79,7 @@ exec "$release/.venv/bin/python" -B "$release/scripts/ai_client.py" \\
 - [组合收益、交易流水、分红、投入计划](<{current/'.agents/skills/zhixing-portfolios/SKILL.md'}>)
 - [投资笔记](<{current/'.agents/skills/zhixing-notes/SKILL.md'}>)
 - [指数研究、市场水位、公共数据更新](<{current/'.agents/skills/zhixing-research/SKILL.md'}>)
+- [按组合策略判断买卖、观察与持有](<{current/'.agents/skills/zhixing-trade-management/SKILL.md'}>)
 - [可转债估值、基金穿透与整份买入研究](<{current/'.agents/skills/zhixing-convertible/SKILL.md'}>)
 
 技能中的 `python3 scripts/ai_client.py` 命令前缀统一替换为本目录的 `./zhixing`，不要切到开发目录执行默认客户端。

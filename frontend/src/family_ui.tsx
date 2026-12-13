@@ -20,14 +20,21 @@ const amountLabels:Obj={cash:'当前余额',fixed:'现在大约值多少',invest
 
 export function FamilyPage({version,today,tab,setTab,ledgerState,setLedgerState,onReload,openPortfolio}:Obj){
  const[data,S]=useState<Obj|null>(null),[catalog,C]=useState<Obj|null>(null),[error,E]=useState(''),[modal,M]=useState<Obj|null>(null);
+ const [savedRevision,setSavedRevision]=useState(0);
  const {filter,selected}=ledgerState;
  const F=(filter:string)=>setLedgerState((s:Obj)=>({...s,filter})),Select=(selected:string)=>setLedgerState((s:Obj)=>({...s,selected}));
  const needsLedger=tab!=='overview'||!!modal;
  const[bounds,Bounds]=useState<Obj|null>(null);
  useEffect(()=>{let active=true;E('');const request=needsLedger?Promise.all([api('/family/overview'),api('/family/catalog')]):api('/family/bounds');request.then(value=>{if(!active)return;if(needsLedger){const[d,c]=value;S(d);C(c);Bounds(c.bounds);}else Bounds(value.bounds);}).catch(e=>{if(active)E(e.message);});return()=>{active=false;};},[version,needsLedger]);
  useEffect(()=>{if(['debt','receivable'].includes(tab)){F(tab);Select('');setTab('assets');}},[tab]);
- if(!bounds||(tab!=='overview'&&(!data||!catalog)))return <><ErrorBox error={error}/><p>读取资产…</p></>;
+ const ledgerReady=data&&catalog&&catalog.revision>=savedRevision;
+ if(!bounds||(tab!=='overview'&&!ledgerReady))return <><ErrorBox error={error}/><p>读取资产…</p></>;
  const open=(operation:string,row?:Obj)=>M({operation,row});
+ function savedRecord({revision}:Obj){
+  setSavedRevision(revision);
+  M(null);
+  return onReload();
+ }
  const table=(rows:Obj[])=> <div className="table-wrap"><table className="family-asset-table"><thead><tr><th>名称</th><th>金额 · CNY</th><th>说明</th><th className="family-action-cell">操作</th></tr></thead><tbody>{rows.map(r=><tr key={r.id}><td><b>{r.name}</b><small>{r.linked?'来自投资组合 · 自动更新':categories[r.category]}</small></td><td><b>{money(r.value)}</b>{r.currency!=='CNY'&&<small>{money(r.household_amount)} {r.currency}</small>}</td><td>{r.category==='insurance'&&<small>{r.insured||'未填写被保险人'} · {r.coverage_type||'保险'}{r.coverage_amount!=null&&' · 保额 '+money(r.coverage_amount)+' '+r.currency}</small>}{r.category==='insurance'&&<small>保障期限：{r.policy_lifetime?'终身':r.policy_end||'未填写'}</small>}{r.category==='debt'&&<small>借款日期：{r.started_on||'未填写'}</small>}{r.payment_plan&&r.payment_plan.mode!=='none'&&<small>{planNames[r.payment_plan.mode]} · {r.payment_plan.first_due} 起 · {r.payment_plan.periods} {r.payment_plan.mode==='annual'?'年':'期'} · {r.payment_end} 结束</small>}<small>金额更新：{r.source_date||'尚未填写'}</small>{r.currency!=='CNY'&&<small>汇率 {r.fx?.rate||'未知'} · {r.fx?.date||'缺失'}</small>}</td><td className="family-action-cell"><div className="family-row-actions">{r.linked?<><button className="text-button" onClick={()=>openPortfolio(r.portfolio_id)}>查看组合</button><button className="text-button" onClick={()=>open('unlink',r)}>解除关联</button></>:<button className="text-button" onClick={()=>open('item',r)}>编辑</button>}</div></td></tr>)}</tbody></table>{!rows.length&&<Empty title="还没有记录">请在「总览 → 资产更新」中添加保单。</Empty>}</div>;
  return <div className="family-page"><ErrorBox error={error}/>
  {tab==='overview'&&<div className="family-intro"><div className="inline-actions">
@@ -45,7 +52,7 @@ export function FamilyPage({version,today,tab,setTab,ledgerState,setLedgerState,
  {tab==='insurance'&&<><Panel title="保单与保障">{table(data!.items.filter((r:Obj)=>r.category==='insurance'))}</Panel><p className="muted small">在保单中设置一次付清或按年缴费，填写金额与首次缴费日期即可自动提醒。</p></>}
  {tab==='income'&&<FamilyCashflow version={version} today={today} onReload={onReload}
   renderIncome={(props:Obj)=><FamilyIncome {...props} version={version} today={today} catalog={catalog} overview={data} onReload={onReload}/>}/>}
- {modal&&(!data||!catalog?<Modal title="读取资产资料" onClose={()=>M(null)}><p>正在读取…</p></Modal>:['archive','restore'].includes(modal.operation)?<ArchiveEditor row={modal.row} operation={modal.operation} catalog={catalog} today={today} onClose={()=>M(null)} onSaved={async()=>{M(null);F(modal.operation==='archive'?'archived':modal.row.category||'all');Select('');await onReload();}}/>:modal.operation==='snapshot'?<Modal title={modal.row.name+' · 更新余额'} onClose={()=>M(null)}><SnapshotEditor row={modal.row} catalog={catalog} today={today} onSaved={async()=>{M(null);F(modal.row.category);Select(modal.row.id);setTab('assets');await onReload();}}/></Modal>:<FamilyForm key={modal.operation+':'+(modal.row?.id||'new')} operation={modal.operation} row={modal.row} catalog={catalog} data={data} today={today} onUseExisting={(row:Obj,amount:string,date:string)=>open('snapshot',{...row,draftAmount:amount,draftDate:date})} onClose={()=>M(null)} onSaved={async()=>{M(null);await onReload();}}/>)}
+ {modal&&(!ledgerReady?<Modal title="读取资产资料" onClose={()=>M(null)}><p>正在读取…</p></Modal>:['archive','restore'].includes(modal.operation)?<ArchiveEditor row={modal.row} operation={modal.operation} catalog={catalog} today={today} onClose={()=>M(null)} onSaved={async()=>{M(null);F(modal.operation==='archive'?'archived':modal.row.category||'all');Select('');await onReload();}}/>:modal.operation==='snapshot'?<Modal title={modal.row.name+' · 更新余额'} onClose={()=>M(null)}><SnapshotEditor row={modal.row} catalog={catalog} today={today} onSaved={async()=>{M(null);F(modal.row.category);Select(modal.row.id);setTab('assets');await onReload();}}/></Modal>:<FamilyForm key={modal.operation+':'+(modal.row?.id||'new')} operation={modal.operation} row={modal.row} catalog={catalog} data={data} today={today} onUseExisting={(row:Obj,amount:string,date:string)=>open('snapshot',{...row,draftAmount:amount,draftDate:date})} onClose={()=>M(null)} onSaved={savedRecord}/>)}
  </div>;
 }
 
@@ -92,7 +99,9 @@ function FamilyIncome({version,today,catalog,overview,onReload,month,onMonthChan
    </>}
   </Panel>
   {edit&&<FamilyForm operation="income" row={edit.record} catalog={catalog} data={overview} today={today} initialRevision={edit.revision}
-   onClose={()=>setEdit(null)} onSaved={async(savedMonth:string)=>{setEdit(null);onMonthChange(savedMonth);await onReload();}}/>}
+   onClose={()=>setEdit(null)} onSaved={async({month:savedMonth}:Obj)=>{
+    try{await onReload();}finally{setEdit(null);onMonthChange(savedMonth);}
+   }}/>}
   {selectedYear<=today.slice(0,4)&&!error&&<Panel title="每月收入 · CNY">
   <p className="muted small">点击柱形或月份切换上方明细。收入不自动增加现金余额。</p>
  {!data?<p>读取收入…</p>:<>{data.summary?<div className="income-summary"><div className="income-year-total"><span>{selectedYear} 年已记录收入累计 · CNY</span><strong>{money(data.summary.total)}</strong><small>已记录 {data.summary.recorded_months} 个月；未记录不等于零。</small>{data.summary.missing_count>0&&<small>有 {data.summary.missing_count} 条缺少汇率；已知收入 {money(data.summary.known_total)} CNY，占比暂不计算。</small>}</div><div className="income-composition" aria-label="年度收入组成"><div className="income-share-bar" role="img" aria-label={'年度收入占比：'+Object.keys(incomeNames).map(k=>incomeNames[k]+' '+percent(data.summary.groups[k].share)).join('，')}>{Object.keys(incomeNames).filter(k=>Number(data.summary.groups[k].share)>0).map(k=><span key={k} title={incomeNames[k]+' '+percent(data.summary.groups[k].share)+' · '+money(data.summary.groups[k].amount)+' CNY'} style={{width:(Number(data.summary.groups[k].share)*100)+'%',background:incomeColors[k]}}/>)}</div><div className="income-composition-legend">{Object.keys(incomeNames).map(k=><div key={k}><span><i style={{background:incomeColors[k]}}/>{incomeNames[k]}</span><b>{money(data.summary.groups[k].amount)} CNY</b><span className="income-share-label">{percent(data.summary.groups[k].share)}</span></div>)}</div></div></div>:<Notice>当前服务尚未提供收入累计统计，请重启本环境服务后刷新。已有收入明细仍可查看和编辑。</Notice>}<div className="chart-legend income-legend">{Object.keys(incomeNames).map(k=><span key={k}><i style={{background:incomeColors[k],height:8}}/>{incomeNames[k]}</span>)}</div>
@@ -165,7 +174,7 @@ function FamilyForm({operation,row,catalog,data,today,initialRevision,onClose,on
      const saved=await api('/family/income?year='+payload.month.slice(0,4));
      if(!saved.records.some((record:Obj)=>record.id===result.result.id&&record.month===payload.month))throw Error('保存后未找到收入，请重新读取核对');
     }else await api('/family/overview');
-    await onSaved(payload.month);
+    await onSaved({month:payload.month,revision:result.revision});
    }else P(result);
  }catch(e:any){E(e.message);if(e.status===409){P(null);R((await api('/family/catalog')).revision);}}finally{B(false);}}
  const labels:Obj={cash:'现金形式 / 渠道',fixed:'固定资产名称',investment:'理财名称',receivable:'谁欠我 / 款项名称',debt:'借款名称',insurance:'保单名称'};

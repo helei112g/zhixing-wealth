@@ -35,7 +35,9 @@ export function FamilyCashflow({version,today,onReload,renderIncome}:Obj){
   toolbar.current?.scrollIntoView({block:'nearest'});
  }
  function close(){setEditor(null);}
- async function saved(){close();await onReload();}
+ async function saved(){
+  try{await onReload();}finally{close();}
+ }
  const review=row?.needs_review?'收入有变化，请到支出明细重新核对本月收支。':
   row?.confirmed?'本月已核对。新增或修改收入后，需重新核对本月收支。':'';
 

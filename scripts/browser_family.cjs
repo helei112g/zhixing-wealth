@@ -41,7 +41,17 @@ await category('负债');check(await page.locator('.ledger-debt-summary').isVisi
 await add('insurance');await field('保单名称').fill('合成年付保险');await field('保单现金价值').fill('0');await field('被保险人').fill('合成成员');await field('保费支付方式').selectOption('annual');await field('首次缴费日期').fill(day(7));await field('缴费年数').fill('5');await field('每次保费').fill('6000');await field('保障期限').selectOption('dated');await field('保险到期日期').fill(day(20));await shot('family-insurance-plan');await save();
 overview=await api('/family/overview');check(overview.schedules.filter(r=>r.kind==='premium').length===1&&overview.schedules.find(r=>r.kind==='premium').amount==='6000','annual policy schedules only payment within next 35 days');
 await add('receivable');check(await dialog.locator('input[type=date]').count()===1&&await field('金额日期').isVisible(),'receivable has amount date but no collection plan');await field('谁欠我 / 款项名称').fill('合成待收款');await field('还有多少没收回').fill('30000');await save();await category('应收款');
-await page.getByRole('button',{name:'项目：合成待收款',exact:true}).click();check(await page.locator('.snapshot-editor').count()===0&&await page.getByRole('button',{name:'返回列表',exact:true}).count()===0,'receivable detail has no inline editor or return button');await page.getByRole('button',{name:'更新信息',exact:true}).click();await field('还有多少没收回').fill('31000');await save();check((await api('/family/overview')).items.find(r=>r.name==='合成待收款').household_amount==='31000','receivable unified update saves and reads back');await page.getByRole('button',{name:'更新信息',exact:true}).click();await field('还有多少没收回').fill('30000');await save();
+await page.getByRole('button',{name:'项目：合成待收款',exact:true}).click();check(await page.locator('.snapshot-editor').count()===0&&await page.getByRole('button',{name:'返回列表',exact:true}).count()===0,'receivable detail has no inline editor or return button');await page.getByRole('button',{name:'更新信息',exact:true}).click();await field('还有多少没收回').fill('31000');await save();check((await api('/family/overview')).items.find(r=>r.name==='合成待收款').household_amount==='31000','receivable unified update saves and reads back');await page.getByRole('button',{name:'更新信息',exact:true}).click();await field('还有多少没收回').fill('30000');
+let releaseCatalog;
+const catalogGate=new Promise(resolve=>{releaseCatalog=resolve;});
+await page.route('**/api/family/catalog',async route=>{await catalogGate;await route.continue();},{times:1});
+const catalogRequested=page.waitForRequest('**/api/family/catalog');
+try{
+ await save();
+ await catalogRequested;
+ check(await page.getByRole('button',{name:'新增记录',exact:true}).count()===0,'cannot open a stale editor during the post-save catalog refresh');
+}finally{releaseCatalog();}
+await page.getByRole('button',{name:'新增记录',exact:true}).waitFor();
 check(await page.getByRole('button',{name:'新增应收款',exact:true}).count()===0,'receivable uses only the top add entry');
 check(await page.locator('.family-page').getByText(/还款、收款与保险提醒|未来 35 天暂无/).count()===0,'receivable has no reminder or empty plan block');
 overview=await api('/family/overview');check(overview.total_assets==='3340000'&&overview.safety.available_cash==='510000','receivable is an asset but not available cash');check(!overview.schedules.some(r=>r.kind==='receivable'),'receivables do not generate reminders');

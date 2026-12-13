@@ -142,12 +142,13 @@
 
 安装后，把独立日常工作区作为 Agent 的工作目录。该目录的 `AGENTS.md` 指向当前安装包的技能与接入说明，`./zhixing` 跟随当前正式版本并校验服务环境和账本目录。 [安装指南](docs/install.md)
 
-四项随项目提供的技能覆盖主要操作：
+五项随项目提供的技能覆盖主要操作：
 
 - [资产管理 · zhixing-assets](.agents/skills/zhixing-assets/SKILL.md)：资产查询、余额快照、负债、保险、月度收入开支、按日期归档恢复与组合关联。
 - [组合记账 · zhixing-portfolios](.agents/skills/zhixing-portfolios/SKILL.md)：跨组合收益汇总、买卖分红、持仓分析与投入计划核对。
 - [投资笔记 · zhixing-notes](.agents/skills/zhixing-notes/SKILL.md)：读取、新建、修改、删除及撤销删除指定组合与标的的笔记。
 - [指数研究 · zhixing-research](.agents/skills/zhixing-research/SKILL.md)：按主估值指标筛选并排序，读取指数资料和市场水位，预览采集并核对公共数据更新任务。
+- [可转债基金 · zhixing-convertible](.agents/skills/zhixing-convertible/SKILL.md) 读取公开快照，分析转债估值、基金持仓和分段回测，输出限长的整份买入建议。
 
 ### 每次操作，都能核对前因后果
 
@@ -161,7 +162,7 @@
 <details>
 <summary>给 Agent 与工具开发者：接入入口</summary>
 
-- `GET /api/capabilities`：发现四项技能、当前能力、鉴权方式、各业务版本号与分页约定。
+- `GET /api/capabilities`：发现五项技能、当前能力、鉴权方式、各业务版本号与分页约定。
 - `GET /api/openapi.json`：读取机器可读的接口契约。
 - `GET /api/family/command-schema`：读取资产操作结构与语义。
 - [scripts/ai_client.py](scripts/ai_client.py)：使用 Python 标准库的客户端，处理会话、CSRF、目标环境校验与明确的写入确认。

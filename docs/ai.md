@@ -8,11 +8,11 @@
 
 ## 发现技能与能力
 
-项目自带四个技能：[资产管理](../.agents/skills/zhixing-assets/SKILL.md)、[组合记账](../.agents/skills/zhixing-portfolios/SKILL.md)、[投资笔记](../.agents/skills/zhixing-notes/SKILL.md)、[指数研究](../.agents/skills/zhixing-research/SKILL.md)。完整名称也可从 `capabilities.skills` 读取。在 Codex 中打开本项目目录，或以本项目为工作目录运行，即可发现 `.agents/skills`，无需全局安装；也可用 `$zhixing-assets` 等名称显式调用。
+项目自带五个技能：[资产管理](../.agents/skills/zhixing-assets/SKILL.md)、[组合记账](../.agents/skills/zhixing-portfolios/SKILL.md)、[投资笔记](../.agents/skills/zhixing-notes/SKILL.md)、[指数研究](../.agents/skills/zhixing-research/SKILL.md)、[可转债基金](../.agents/skills/zhixing-convertible/SKILL.md)。完整名称也可从 `capabilities.skills` 读取。在 Codex 中打开本项目目录，或以本项目为工作目录运行，即可发现 `.agents/skills`，无需全局安装；也可用 `$zhixing-assets` 等名称显式调用。
 
 Codex 查找当前目录和向上的技能目录，不递归搜索任意子项目。若从父工作区启动，请先将本项目设为工作目录；未出现时重启会话。其他 Agent 是否自动发现取决于其技能规范，不能保证都兼容。见 [Codex 官方技能文档](https://learn.chatgpt.com/docs/build-skills)。技能文件校验通过与当前会话已加载技能是不同事实。
 
-正式日常工作区通过其 `AGENTS.md` 中的 `runtime/current` 链接显式读取当前安装包的技能。旧日常工作区可能只列出资产、组合和笔记，研究任务可沿该目录的「AI 接入约定」链接打开当前安装包的本文，再读取上面的「指数研究」。实际调用继续使用日常目录的 `./zhixing`。
+正式日常工作区通过其 `AGENTS.md` 中的 `runtime/current` 链接显式读取当前安装包的技能。旧日常工作区可能只列出资产、组合和笔记，研究任务可沿该目录的「AI 接入约定」链接打开当前安装包的本文，再读取上面的「指数研究」或「可转债基金」。可转债分析脚本在本地读取公开快照，不新增交易或写入接口。实际调用继续使用日常目录的 `./zhixing`。
 
 同步与存储：capabilities.storage 提供保留策略。jobs仅返回最近20条，默认最多保存20条（含运行中），不清理运行中任务，不作为完整审计；相同行情不重复写入，修正版本保留，交易锁定汇率不变。AI与界面使用同一同步入口，不直接写库或执行文件清理。港美股失败时查看 prices 和 dividends 子项的来源、覆盖说明与状态。使用原标的及 trigger=retry 可单独补查失败项。Tiingo 的凭据由用户在本机配置，参考[运行手册](operations.md#美股行情数据源)。
 

@@ -3,6 +3,8 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 D = Decimal
+BASIS_CHANGES = {"SPLIT", "OPENING_POSITION", "ADJUSTMENT"}
+UNIT_CHANGES = {"REINVEST", "SELL", "REDEEM_PENDING"}
 
 
 def number(value):
@@ -34,20 +36,22 @@ def recent_buys(rows, today):
     for row in rows:
         e = row["event"]
         kind = e["kind"]
-        if kind not in {"BUY", "SPLIT", "OPENING_POSITION", "REINVEST", "SELL"}:
+        if kind != "BUY" and kind not in BASIS_CHANGES and kind not in UNIT_CHANGES:
             continue
         day = date.fromisoformat(e["date"])
         if day > today or e.get("deleted") or e.get("cancelled"):
             continue
         key = security(row["instrument"])
         pid = e["portfolio_id"]
-        if kind in {"SPLIT", "OPENING_POSITION"}:
-            changes[key] = max(day, changes.get(key, date.min))
+        if kind in BASIS_CHANGES:
+            # The ledger applies splits and openings before trades on the same day.
+            # Manual adjustments have no such ordering across portfolios.
+            change = (day, kind == "ADJUSTMENT")
+            changes[key] = max(change, changes.get(key, change))
             continue
 
-        # Only used to verify zero holdings when there is no BUY, opening or split.
-        # Neither a reinvestment nor a sale can set the last purchase date or price.
-        if kind in {"REINVEST", "SELL"}:
+        # These movements only verify empty holdings in the absence of a BUY or basis change.
+        if kind in UNIT_CHANGES:
             effective = observed_day(e.get("reinvest_date")) if kind == "REINVEST" else day
             if effective and effective > today:
                 continue
@@ -100,7 +104,8 @@ def buy_gate(history, holding, today):
     gate.update(last=day, days=elapsed)
     if elapsed < 60:
         blockers.append("距买入未满60天")
-    if (changes.get(key, date.min) >= day or not quoted or quoted < day
+    changed_on, manual = changes.get(key, (date.min, False))
+    if (changed_on > day or (manual and changed_on == day) or not quoted or quoted < day
             or any(not p or p <= 0 or c != inst["currency"] for p, c in matches)):
         blockers.append("买入价不可比")
     elif price and price > 0:

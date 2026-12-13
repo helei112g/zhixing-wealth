@@ -84,9 +84,10 @@ def portfolio_rows(fetch, pid, dashboard, role, config, context):
     funding = funding_context(dashboard, assets, cash, available)
     rows = []
     for h in dashboard["holdings"]:
-        if h["status"] == "已清仓":
+        if h["status"] in {"已清仓", "尚未买入"}:
             continue
-        require(h["status"] in {"持有中", "计划买入"}, "持仓状态未识别")
+        require(h["status"] in {"持有中", "计划买入"}
+                or (h["status"] == "待核对" and h.get("unconfirmed_split")), "持仓状态未识别")
         inst = h["instrument"]
         key = security(inst)
         detail = fetch(f"/api/portfolios/{pid}/instruments/{inst['id']}")

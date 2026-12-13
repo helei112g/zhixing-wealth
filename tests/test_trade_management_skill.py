@@ -105,8 +105,9 @@ class GateTests(unittest.TestCase):
     def test_reinvested_units_only_affect_first_purchase_if_not_sold(self):
         reinvest = event(20, kind="REINVEST", reinvest_date=str(TODAY - timedelta(days=10)),
                          reinvest_quantity="1.5")
-        for sold, first in (("1", False), ("1.5", True)):
-            sale = event(1, kind="SELL", quantity=sold)
+        for kind, sold, first in (("SELL", "1", False), ("SELL", "1.5", True),
+                                  ("REDEEM_PENDING", "1", False), ("REDEEM_PENDING", "1.5", True)):
+            sale = event(1, kind=kind, quantity=sold)
             gate = buy_gate(recent_buys([sale, reinvest], TODAY), holding(quantity="0"), TODAY)
             self.assertEqual(gate["first"], first)
             self.assertNotIn("days", gate)
@@ -117,6 +118,16 @@ class GateTests(unittest.TestCase):
             self.assertFalse(self.check_gate([excluded], quantity="0"))
         incomplete = dict(reinvest, event=dict(reinvest["event"], reinvest_quantity=None))
         self.assertTrue(self.check_gate([incomplete], quantity="0"))
+
+    def test_basis_changes_never_reset_the_buy_date(self):
+        for kind in ("ADJUSTMENT", "SPLIT", "OPENING_POSITION"):
+            for age in (59, 60, 61):
+                events = [event(age, kind=kind, pid="b"), event(60)]
+                gate = buy_gate(recent_buys(events, TODAY), holding(price="50"), TODAY)
+                self.assertEqual(gate["days"], 60)
+                blocked = age < 60 or (kind == "ADJUSTMENT" and age == 60)
+                self.assertEqual("买入价不可比" in gate["blocked"], blocked)
+                self.assertEqual("drop" in gate, not blocked)
 
     def test_order_and_ties(self):
         local = [event(60, "100", sequence=2), event(60, "92")]
@@ -426,6 +437,19 @@ class ReviewTests(unittest.TestCase):
             result = review.review(data.__getitem__, dict(config, indices=mapping), args, "core")
             for row in (result["candidate"], result["portfolios"]["a"]["rows"][0]):
                 self.assertEqual(row["queue"], expected)
+
+    def test_extra_lof_without_plan_and_pending_split_are_checked_separately(self):
+        data, config, args = self.first_plan(dict(FUND, market="SZ", code="160001", type="lof"))
+        holdings = data["/api/portfolios/a/dashboard?view=summary"]["holdings"]
+        holdings[0]["status"] = "尚未买入"
+        other = dict(FUND, market="SH", code="600001", type="stock", id="j")
+        holdings.append(dict(holding(), instrument=other, status="待核对", unconfirmed_split=True))
+        data["/api/portfolios/a/instruments/j"] = {}
+        result = review.review(data.__getitem__, config, args, "core")
+        self.assertTrue(result["candidate"]["gate"]["eligible"])
+        rows = result["portfolios"]["a"]["rows"]
+        self.assertEqual([r["key"] for r in rows], ["SH:600001"])
+        self.assertIn("送转待核实", rows[0]["gate"]["blocked"])
 
     def test_only_security_blockers_shared_across_roles_and_candidate(self):
         item = index()

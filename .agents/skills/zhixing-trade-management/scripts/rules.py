@@ -1,6 +1,6 @@
 """Deterministic evidence for a read-only review. All fractions are ratios."""
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 D = Decimal
 
@@ -8,8 +8,18 @@ D = Decimal
 def number(value):
     if value is None:
         return None
-    result = D(str(value))
+    try:
+        result = D(str(value))
+    except InvalidOperation:
+        return None
     return result if result.is_finite() else None
+
+
+def observed_day(value):
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def security(instrument):
@@ -36,7 +46,7 @@ def recent_buys(rows, today):
         pid = e["portfolio_id"]
         order = (day, e["sequence"], e["id"])
         if pid not in local or order > local[pid][0]:
-            local[pid] = (order, number(row["facts"]["unit_price"]), e["currency"])
+            local[pid] = (order, number((row.get("facts") or {}).get("unit_price")), e["currency"])
 
     result = {}
     for key, local in latest.items():
@@ -52,17 +62,20 @@ def buy_gate(history, holding, today):
     key = security(inst)
     quote = holding.get("quote") or {}
     price = number(quote.get("price"))
-    quoted = date.fromisoformat(quote["date"]) if quote.get("date") else None
+    quoted = observed_day(quote.get("date"))
     blockers = []
     if (not quoted or not 0 <= (today - quoted).days <= 7 or not price or price <= 0
-            or quote.get("kind") != "raw" or quote.get("manual")):
+            or quote.get("kind") != "raw" or quote.get("manual") or quote.get("fallback")
+            or quote.get("currency", inst["currency"]) != inst["currency"]):
         blockers.append("报价缺失、过期或口径不符")
     if holding.get("unconfirmed_split"):
         blockers.append("送转待核实")
-    gate = {"blocked": blockers}
+    gate = {"blocked": blockers, "first": False}
     if key not in latest:
-        if key in changes or (number(holding.get("quantity")) or 0) > 0:
+        if key in changes or number(holding.get("quantity")) != 0:
             blockers.append("缺少真实买入基准")
+        else:
+            gate["first"] = True
         return gate
 
     day, matches = latest[key]
@@ -83,14 +96,14 @@ def buy_gate(history, holding, today):
 
 
 def price_range(curves, end):
+    end = observed_day(end)
     if not end:
         return {}
-    end = date.fromisoformat(end)
     start = end - timedelta(days=365)
     partial = {}
     for basis in ("adjusted", "raw"):
-        rows = {date.fromisoformat(x["date"]): number(x["price"]) for x in curves.get(basis, [])}
-        rows = {d: p for d, p in rows.items() if p and p > 0 and d <= end}
+        rows = {observed_day(x.get("date")): number(x.get("price")) for x in curves.get(basis) or []}
+        rows = {d: p for d, p in rows.items() if d and p and p > 0 and d <= end}
         if end not in rows:
             continue
         days = sorted(d for d in rows if d > start)
@@ -109,54 +122,85 @@ def price_range(curves, end):
 
 
 def valuation(item, today):
-    metric = item["profile"].get("primary_valuation")
+    metric = (item.get("profile") or {}).get("primary_valuation")
     ranks = {}
     current = {}
-    for key, info in item["valuation"].items():
-        value = number(info.get("current"))
-        if not info.get("date") or value is None or value <= 0:
+    sources = {}
+    for key, info in (item.get("valuation") or {}).items():
+        if not info or info.get("frequency") != "daily" or not info.get("source"):
             continue
-        if not 0 <= (today - date.fromisoformat(info["date"])).days <= 7:
+        value = number(info.get("current"))
+        day = observed_day(info.get("date"))
+        if value is None or value <= 0 or not day or not 0 <= (today - day).days <= 7:
             continue
         current[key] = [value, info["date"]]
+        sources[key] = info["source"]
+        windows = info.get("windows") or {}
         for window in ("5", "10"):
-            observation = info["windows"].get(window, {})
+            if window not in windows:
+                continue
+            observation = windows.get(window) or {}
+            status = observation.get("status")
+            if status == "insufficient_history" and observation.get("rank") is None:
+                continue
             rank = number(observation.get("rank"))
-            if observation.get("status") == "available" and rank is not None and 0 <= rank <= 1:
+            if status != "available" or rank is None or not 0 <= rank <= 1:
+                # A failed or inconsistent window is not an absent window.
+                ranks[key + window] = None
+            else:
                 ranks[key + window] = 1 - rank if key == "dividend_yield" else rank
-    return dict(index=item["id"], metric=metric, current=current, ranks=ranks)
+    return dict(index=item["id"], metric=metric, current=current, ranks=ranks, sources=sources)
 
 
-def screen(row, role, equity):
-    """Review queues only. The final decision also needs the strategy and issuer checks."""
-    gate, prices, val = row["gate"], row["range"], row["valuation"]
-    if not prices.get("full") or not val or not val["metric"]:
-        return "hold"
-    ranks = val["ranks"]
+def valuation_check(val, role, quote_date):
+    """Compare the mapped index to the quote day, independently of price history."""
+    if role not in {"core", "global", "income"}:
+        return dict(reason="目标组合角色待核实")
+    if not val or val["metric"] not in {"pe", "pb", "ps", "dividend_yield"}:
+        return dict(reason="缺少可核实的指数估值或主指标")
+
     primary = "dividend_yield" if role == "income" else val["metric"]
-    pos = ranks.get(primary + "5")
-    if pos is None or not prices.get("end") or val["current"][primary][1] != str(prices["end"]):
-        return "hold"
-    dd = prices["drawdown"]
-    if row["weight"] and pos >= D(".80") and dd >= D("-.05"):
-        return "check_income" if role == "income" else "check_sale"
-    if gate["blocked"] or pos > D(".35"):
-        return "hold"
-
-    if role == "global" or pos > D(".20"):
-        return "watch"
-    water = number(equity["score"])
-    if (water is None or not 0 <= water < 80 or not 0 < equity["included"] <= equity["expected"]
-            or equity["included"] * 2 < equity["expected"]):
-        return "watch"
-    if water >= 60 and pos > D(".10"):
-        return "watch"
-    if dd > D("-.08") and prices["above_low"] > D(".05"):
-        return "watch"
     secondary = "pe" if primary in {"pb", "dividend_yield"} else "pb"
-    if (ranks.get(secondary + "5", D(1)) > D(".50") or ranks.get(primary + "10", 0) > D(".50")
-            or val["current"][secondary][1] != str(prices["end"])):
-        return "watch"
-    if row["room"] is None or row["room"] <= 0:
-        return "review_plan"
-    return "check_buy"
+    ranks = val["ranks"]
+    result = dict(primary=primary, secondary=secondary)
+    position = ranks.get(primary + "5")
+    if position is None or val["current"][primary][1] != quote_date:
+        return dict(result, reason="主指标五年位置缺失、过期或与报价不同日")
+
+    result["position"] = position
+    if position > D(".20"):
+        return dict(result, reason="主指标五年位置高于20%")
+    auxiliary = ranks.get(secondary + "5")
+    if auxiliary is None or val["current"][secondary][1] != quote_date:
+        return dict(result, reason="辅助指标五年位置缺失、过期或与报价不同日")
+    if auxiliary > D(".50"):
+        return dict(result, reason="辅助指标五年位置高于50%")
+    long_key = primary + "10"
+    if long_key in ranks:
+        if ranks[long_key] is None:
+            return dict(result, reason="主指标十年位置异常")
+        if ranks[long_key] > D(".50"):
+            return dict(result, reason="主指标十年位置高于50%")
+    return dict(result, reason=None)
+
+
+def screen(row, role):
+    """Return a role-specific buy gate and a review queue, never a trade order."""
+    check = valuation_check(row["valuation"], role, row["date"])
+    history = row["gate"]
+    blocked = list(history["blocked"])
+    if check["reason"]:
+        blocked.append(check["reason"])
+    gate = dict(history, blocked=blocked, eligible=not blocked, valuation=check)
+
+    position = check.get("position")
+    prices = row["range"]
+    queue = "hold"
+    if (row["status"] == "持有中" and position is not None and position >= D(".80")
+            and prices.get("full") and prices["drawdown"] >= D("-.05")):
+        queue = "check_income" if role == "income" else "check_sale"
+    elif gate["eligible"]:
+        queue = "check_buy"
+    elif not history["blocked"] and position is not None and position <= D(".35"):
+        queue = "watch"
+    return dict(gate=gate, queue=queue)

@@ -218,7 +218,7 @@ def create_app(data_dir=None, *, testing=False, auto_sync=True, frontend_directo
     @app.get('/api/capabilities')
     def capabilities():
         return {'api_version': VERSION, 'openapi': '/api/openapi.json', 'guide': '/api/guide',
-                'skills': ['zhixing-assets', 'zhixing-portfolios', 'zhixing-notes', 'zhixing-research'],
+                'skills': ['zhixing-assets', 'zhixing-portfolios', 'zhixing-notes', 'zhixing-research', 'zhixing-convertible'],
                 'authentication': {'bootstrap': '/api/bootstrap', 'cookie': session_cookie, 'header': 'X-CSRF-Token'},
                 'concurrency': {'field': 'expected_revision', 'conflict_status': 409,
                                 'domains': {'ledger': {'field': 'expected_revision', 'read': '/api/bootstrap'},

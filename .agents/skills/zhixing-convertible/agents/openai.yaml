@@ -1,0 +1,4 @@
+interface:
+  display_name: "知行财富 · 可转债基金"
+  short_description: "研究转债市场估值和基金持仓，回测历史阶段并制定整份买入计划"
+  default_prompt: "使用 $zhixing-convertible 比较可转债基金的估值、持仓和历史风险，给出整份买入条件及简报。"

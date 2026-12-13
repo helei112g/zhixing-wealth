@@ -148,7 +148,7 @@
 - [组合记账 · zhixing-portfolios](.agents/skills/zhixing-portfolios/SKILL.md)：跨组合收益汇总、买卖分红、持仓分析与投入计划核对。
 - [投资笔记 · zhixing-notes](.agents/skills/zhixing-notes/SKILL.md)：读取、新建、修改、删除及撤销删除指定组合与标的的笔记。
 - [指数研究 · zhixing-research](.agents/skills/zhixing-research/SKILL.md)：按主估值指标筛选并排序，读取指数资料和市场水位，预览采集并核对公共数据更新任务。
-- [买卖管理 · zhixing-trade-management](.agents/skills/zhixing-trade-management/SKILL.md) 按组合策略、市场水位、估值和回撤只读筛选机会，跨组合核对最近买入，缺少机会时持有。
+- [买卖管理 · zhixing-trade-management](.agents/skills/zhixing-trade-management/SKILL.md) 只读核对跨组合买入间隔、成交价跌幅与估值，按策略区分候选、买卖建议和计划调整，缺少机会时持有。
 - [可转债基金 · zhixing-convertible](.agents/skills/zhixing-convertible/SKILL.md) 读取公开快照，分析转债估值、基金持仓和分段回测，输出限长的整份买入建议。
 
 ### 每次操作，都能核对前因后果

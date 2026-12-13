@@ -44,10 +44,13 @@ const base=process.env.PORTFOLIO_TEST_URL,out=process.env.PORTFOLIO_TEST_OUTPUT;
   check(await page.locator('.instrument-profit .equation-part b').evaluateAll(es=>es.every(e=>getComputedStyle(e).color==='rgb(146, 153, 163)')),'formula values are small neutral gray');await shot('instrument-profit');
   await nav('持仓分析');await page.getByRole('tab',{name:'持仓分布',exact:true}).click();await page.locator('.holding-sunburst-node').first().waitFor();
   check(await page.locator('.holding-sunburst-node path').evaluateAll(es=>new Set(es.map(e=>e.getAttribute('fill'))).size>=3),'sunburst distinguishes three markets with the muted palette');await shot('sunburst');
-  for(const name of ['总览','趋势分析','保险','收入/开支']){await nav(name,'资产分析');await page.locator('.family-intro').waitFor();check(await caption.count()===1&&(await caption.innerText()).includes('资产 ·')&&await page.locator('.family-intro>span').count()===0,name+' has one caption in the title');}
-  await nav('保险','资产分析');await page.getByRole('button',{name:'新增记录',exact:true}).click();await field('保单名称').fill('合成终身保单');await field('保单现金价值').fill('100');await field('保障期限').selectOption('lifetime');
+  for(const name of ['总览','保险','收入/开支']){await nav(name,'资产分析');await page.locator('.page-header').getByRole('heading',{name,exact:true}).waitFor();check(await page.getByRole('button',{name:'新增记录',exact:true}).count()===0,name+' does not offer generic record creation');check(await caption.count()===1&&(await caption.innerText()).includes('资产 ·')&&await page.locator('.family-intro>span').count()===0,name+' has one caption in the title');}
+  await nav('总览','资产分析');await page.getByRole('button',{name:'资产更新',exact:true}).click();
+  await page.getByRole('button',{name:'分类：保险',exact:true}).click();
+  await page.getByRole('button',{name:'新增记录',exact:true}).click();await field('保单名称').fill('合成终身保单');await field('保单现金价值').fill('100');await field('保障期限').selectOption('lifetime');
   check(await page.getByRole('dialog').locator('input[type=date]').count()===0,'lifetime term does not use an artificial expiry date');
   await shot('insurance-lifetime');await page.getByRole('button',{name:'检查并继续',exact:true}).click();await page.getByRole('button',{name:'确认保存',exact:true}).click();await page.getByRole('dialog').waitFor({state:'hidden'});
+  await nav('保险','资产分析');
   await page.getByText('保障期限：终身',{exact:true}).waitFor();const family=await api('/family/overview'),policy=family.items.find(r=>r.name==='合成终身保单');
   check(policy.policy_lifetime===true&&policy.policy_end===null,'lifetime insurance saves and reads back explicitly');
   const failure={enabled:true,supported:true,authorization:'authorized',pending_count:1,missing_count:1,environment:'dev',error:'1 条提醒未成功排入系统通知队列',missing_requests:[{id:'synthetic-notification',item_id:policy.id,name:policy.name,kind:'premium',due_date:'2026-11-08',at:'2026-11-01T09:00:00+08:00',reason:'合成系统排程失败',error_domain:'SyntheticError',error_code:7}]};let status=failure,retried=false;

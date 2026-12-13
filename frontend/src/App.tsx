@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Bell, TrendingUp, Home, ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, Check, ChevronRight, CircleDollarSign, Copy, Database, Edit3, Layers3, LayoutDashboard, List, LoaderCircle, PieChart, Plus, RefreshCw, Settings2, ShieldCheck, Wallet} from 'lucide-react';
+import {Bell, TrendingUp, ArrowDownToLine, ArrowLeft, ArrowUpRight, BookOpen, Check, ChevronRight, Copy, Database, Edit3, Layers3, LayoutDashboard, List, LoaderCircle, PieChart, Plus, RefreshCw, Settings2, ShieldCheck, Wallet} from 'lucide-react';
 import {FamilyPage,NotificationSettings} from './family_ui';
 import {Sidebar} from './sidebar_ui';
 import {ResearchPage} from './research_ui';
@@ -29,8 +29,7 @@ const standalonePages=['family','reminders','settings','research','waterlevel','
 const portfolioHeaderPages=['portfolio','holdings','holding_analysis','ledger'];
 const pageIcons:Record<string,React.ReactNode>={reminders:<Bell size={17}/>,overview:<LayoutDashboard size={17}/>,holdings:<PieChart size={17}/>,holding_analysis:<TrendingUp size={17}/>,ledger:<List size={17}/>,settings:<Settings2 size={17}/>};
 
-const familyPages:Record<string,string>={overview:'总览',analysis:'趋势分析',insurance:'保险',income:'收入/开支',assets:'资产更新'};
-const familyIcons:Record<string,React.ReactNode>={overview:<Home size={17}/>,analysis:<TrendingUp size={17}/>,insurance:<ShieldCheck size={17}/>,income:<CircleDollarSign size={17}/>};
+const familyPages:Record<string,string>={overview:'总览',insurance:'保险',income:'收入/开支',assets:'资产更新'};
 
 export default function App(){
  const [initialRoute]=useState(()=>new URLSearchParams(location.search));
@@ -46,7 +45,10 @@ export default function App(){
  const reloadFlight=useRef<Promise<Obj|undefined>|null>(null);
  const reloadSequence=useRef(0),[bootLoading,BootLoading]=useState(true);
  const [familyLedger,SetFamilyLedger]=useState({filter:'all',selected:''}),[returnToLedger,ReturnToLedger]=useState(false);
- const [familyTab,FamilyTab]=useState(new URLSearchParams(location.search).get('family')==='reminders'?'overview':new URLSearchParams(location.search).get('family')||'overview');
+ const [familyTab,FamilyTab]=useState(()=>{
+  const target=initialRoute.get('family')||'overview';
+  return ['assets','debt','receivable','income','insurance'].includes(target)?target:'overview';
+ });
  const notificationOpened=useRef(false);
  useEffect(()=>{const target=initialRoute.get('dividend');if(boot&&target&&!notificationOpened.current&&boot.portfolios.some((p:Obj)=>p.id===target)){notificationOpened.current=true;Pid(target);Page('portfolio');M({kind:'dividends'});}},[boot,initialRoute]);
  const [tradeId,TradeId]=useState(''),[tradeOpen,TradeOpen]=useState(false);

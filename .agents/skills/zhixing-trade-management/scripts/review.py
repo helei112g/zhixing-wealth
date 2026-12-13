@@ -60,7 +60,7 @@ def indices(fetch, revision, today):
 
 def mapped_valuation(inst, config, values):
     # The private mapping identifies verified tracking funds, never a stock proxy.
-    if inst.get("type") not in {"fund", "etf"}:
+    if inst.get("type") not in {"fund", "etf", "lof"}:
         return None
     index_id = config.get("indices", {}).get(security(inst))
     return values.get(index_id)
@@ -131,6 +131,29 @@ def equity_evidence(water, today):
     return equity
 
 
+def candidate_row(boot, candidate, role, config, context):
+    today, history, values = context
+    key, currency, price, day = candidate
+    market, code = key.split(":")
+    require(market and code and key == key.strip().upper(), "市场和代码须与账本精确匹配")
+    known = [i for i in boot["instruments"] if security(i) == key]
+    require(not known or (len(known) == 1 and known[0]["currency"] == currency),
+            "证券身份或币种未核实")
+    inst = known[0] if known else dict(market=market, code=code, currency=currency)
+
+    # The supplied date and price are a cross-check, never a replacement quote.
+    quotes = [s.get("latest") for s in boot.get("price_status", [])
+              if known and s["instrument_id"] == inst["id"]]
+    quote = (quotes[0] or {}) if len(quotes) == 1 else {}
+    gate = buy_gate(history, dict(instrument=inst, quote=quote, quantity="0"), today)
+    if quote and (day != quote.get("date") or number(price) != number(quote.get("price"))):
+        gate["blocked"].append("输入日期或价格与账本最新报价不符")
+
+    return dict(key=key, role=role, gate=gate, status="计划买入", date=quote.get("date"),
+                quote=quote.get("price"), currency=currency, range={},
+                valuation=mapped_valuation(inst, config, values))
+
+
 def evaluate(portfolios, candidate):
     # Share security-level checks before applying each role's own valuation criteria.
     restrictions = {}
@@ -186,19 +209,7 @@ def review(fetch, config, candidate=None, candidate_role=None):
     result = dict(today=today, revision=revision, research_revision=research, water_asof=water.get("asof"),
                   scores=water.get("scores"), portfolios=output)
     if candidate:
-        key, currency, price, day = candidate
-        market, code = key.split(":")
-        require(market and code and key == key.strip().upper(), "市场和代码须与账本精确匹配")
-        known = [i for i in boot["instruments"] if security(i) == key]
-        require(not known or (len(known) == 1 and known[0]["currency"] == currency),
-                "证券身份或币种未核实")
-        instrument = known[0] if known else dict(market=market, code=code, currency=currency)
-        candidate_quote = dict(price=price, date=day, kind="raw")
-        gate = buy_gate(history, dict(instrument=instrument, quote=candidate_quote, quantity="0"), today)
-        result["candidate"] = dict(
-            key=key, role=candidate_role, gate=gate, status="计划买入", date=day,
-            quote=price, currency=currency, range={}, valuation=mapped_valuation(instrument, config, values),
-        )
+        result["candidate"] = candidate_row(boot, candidate, candidate_role, config, context)
     equity = equity_evidence(water, today)
     result["equity_input"] = equity["score"]
     evaluate(output, result.get("candidate"))

@@ -30,20 +30,36 @@ def recent_buys(rows, today):
     """Sequence is local to one portfolio. Keep same-day ties across portfolios."""
     latest = {}
     changes = {}
+    non_buy_units = {}
     for row in rows:
         e = row["event"]
-        if e["kind"] not in {"BUY", "SPLIT", "OPENING_POSITION"}:
+        kind = e["kind"]
+        if kind not in {"BUY", "SPLIT", "OPENING_POSITION", "REINVEST", "SELL"}:
             continue
         day = date.fromisoformat(e["date"])
         if day > today or e.get("deleted") or e.get("cancelled"):
             continue
         key = security(row["instrument"])
-        if e["kind"] != "BUY":
+        pid = e["portfolio_id"]
+        if kind in {"SPLIT", "OPENING_POSITION"}:
             changes[key] = max(day, changes.get(key, date.min))
             continue
 
+        # Only used to verify zero holdings when there is no BUY, opening or split.
+        # Neither a reinvestment nor a sale can set the last purchase date or price.
+        if kind in {"REINVEST", "SELL"}:
+            effective = observed_day(e.get("reinvest_date")) if kind == "REINVEST" else day
+            if effective and effective > today:
+                continue
+            qty = number(e.get("reinvest_quantity" if kind == "REINVEST" else "quantity"))
+            balance = non_buy_units.get((key, pid), D(0))
+            if effective is None or qty is None or qty <= 0 or balance is None:
+                non_buy_units[key, pid] = None
+            else:
+                non_buy_units[key, pid] = balance + qty if kind == "REINVEST" else balance - qty
+            continue
+
         local = latest.setdefault(key, {})
-        pid = e["portfolio_id"]
         order = (day, e["sequence"], e["id"])
         if pid not in local or order > local[pid][0]:
             local[pid] = (order, number((row.get("facts") or {}).get("unit_price")), e["currency"])
@@ -53,11 +69,12 @@ def recent_buys(rows, today):
         day = max(order[0] for order, _, _ in local.values())
         matches = [(price, currency) for order, price, currency in local.values() if order[0] == day]
         result[key] = (day, matches)
-    return result, changes
+    unconfirmed_empty = {key for (key, _), units in non_buy_units.items() if units != 0}
+    return result, changes, unconfirmed_empty
 
 
 def buy_gate(history, holding, today):
-    latest, changes = history
+    latest, changes, unconfirmed_empty = history
     inst = holding["instrument"]
     key = security(inst)
     quote = holding.get("quote") or {}
@@ -72,7 +89,7 @@ def buy_gate(history, holding, today):
         blockers.append("送转待核实")
     gate = {"blocked": blockers, "first": False}
     if key not in latest:
-        if key in changes or number(holding.get("quantity")) != 0:
+        if key in changes or key in unconfirmed_empty or number(holding.get("quantity")) != 0:
             blockers.append("缺少真实买入基准")
         else:
             gate["first"] = True

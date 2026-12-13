@@ -90,6 +90,34 @@ class GateTests(unittest.TestCase):
         self.assertTrue(self.check_gate([event(120, kind="OPENING_POSITION")], quantity="0"))
         self.assertTrue(self.check_gate([event(62)], price=None))
 
+    def test_only_active_buy_sets_date_and_price(self):
+        reinvest = event(2, "70", pid="b", kind="REINVEST", reinvest_date=str(TODAY),
+                         reinvest_quantity="1")
+        for days in (59, 60):
+            buy = event(days, confirmation_date=str(TODAY))
+            events = [reinvest, event(1, kind="DIVIDEND"), buy]
+            gate = buy_gate(recent_buys(events, TODAY), holding(), TODAY)
+            self.assertEqual(gate["days"], days)
+            self.assertEqual(gate["base"], D("100"))
+            self.assertEqual(gate["drop"], D(".04"))
+            self.assertEqual(bool(gate["blocked"]), days == 59)
+
+    def test_reinvested_units_only_affect_first_purchase_if_not_sold(self):
+        reinvest = event(20, kind="REINVEST", reinvest_date=str(TODAY - timedelta(days=10)),
+                         reinvest_quantity="1.5")
+        for sold, first in (("1", False), ("1.5", True)):
+            sale = event(1, kind="SELL", quantity=sold)
+            gate = buy_gate(recent_buys([sale, reinvest], TODAY), holding(quantity="0"), TODAY)
+            self.assertEqual(gate["first"], first)
+            self.assertNotIn("days", gate)
+            self.assertNotIn("base", gate)
+        for changes in (dict(cancelled=True), dict(deleted=True),
+                        dict(reinvest_date=str(TODAY + timedelta(days=1)))):
+            excluded = dict(reinvest, event=dict(reinvest["event"], **changes))
+            self.assertFalse(self.check_gate([excluded], quantity="0"))
+        incomplete = dict(reinvest, event=dict(reinvest["event"], reinvest_quantity=None))
+        self.assertTrue(self.check_gate([incomplete], quantity="0"))
+
     def test_order_and_ties(self):
         local = [event(60, "100", sequence=2), event(60, "92")]
         self.assertFalse(self.check_gate(local))
@@ -215,7 +243,8 @@ class ReviewTests(unittest.TestCase):
         data = {
             "/api/health": dict(application="portfolio-journal", environment="production"),
             "/api/capabilities": {},
-            "/api/bootstrap": dict(today=str(TODAY), portfolios=portfolios, revision=1, instruments=[FUND]),
+            "/api/bootstrap": dict(today=str(TODAY), portfolios=portfolios, revision=1, instruments=[FUND],
+                                   price_status=[dict(instrument_id="i", latest=holding("85")["quote"])]),
             "/api/market-waterlevel/facts?method=mcw": dict(
                 asof=str(TODAY), research_revision=2, analysis_id="s",
                 scores=dict(categories=dict(equity=dict(score=None, included=0, expected=7, members=[])))),
@@ -322,14 +351,22 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(run()[0]["funding"], "verify")
             funds[field] = "80"
 
-    def test_candidate_requires_role_identity_and_valuation(self):
+    def first_plan(self, inst=FUND):
         data, config = self.snapshots()
         for pid in "abc":
             batch = data[f"/api/portfolios/{pid}/transactions?page=1&page_size=100"]
             batch.update(items=[], total=0)
-        dashboard = data["/api/portfolios/a/dashboard?view=summary"]
-        dashboard["holdings"] = [holding(quantity="0")]
-        args = ["FUND:000001", "CNY", "96", str(TODAY)]
+        plan = dict(holding(quantity="0"), instrument=inst, net_invested_base="0")
+        data["/api/portfolios/a/dashboard?view=summary"]["holdings"] = [plan]
+        boot = data["/api/bootstrap"]
+        boot["instruments"] = [inst]
+        boot["price_status"][0]["latest"] = plan["quote"].copy()
+        key = inst["market"] + ":" + inst["code"]
+        config["indices"] = {key: "csi:example"}
+        return data, config, [key, "CNY", "96", str(TODAY)]
+
+    def test_candidate_requires_role_identity_and_valuation(self):
+        data, config, args = self.first_plan()
         result = review.review(data.__getitem__, config, args)
         self.assertTrue(result["portfolios"]["a"]["rows"][0]["gate"]["eligible"])
         self.assertFalse(result["candidate"]["gate"]["eligible"])
@@ -340,6 +377,55 @@ class ReviewTests(unittest.TestCase):
             self.assertFalse(result["portfolios"]["a"]["rows"][0]["gate"]["eligible"])
         data["/api/bootstrap"]["instruments"] = [dict(FUND, type="stock")]
         self.assertFalse(review.review(data.__getitem__, config, args, "core")["candidate"]["gate"]["eligible"])
+
+    def test_candidate_checks_ledger_quote_without_an_active_holding(self):
+        data, config, args = self.first_plan()
+        data["/api/portfolios/a/dashboard?view=summary"]["holdings"] = []
+        batch = data["/api/portfolios/b/transactions?page=1&page_size=100"]
+        batch.update(items=[event(60, pid="b")], total=1)
+        status = data["/api/bootstrap"]["price_status"][0]
+
+        def candidate():
+            return review.review(data.__getitem__, config, args, "core")["candidate"]
+
+        status["latest"] = holding("99")["quote"]
+        result = candidate()
+        self.assertEqual(result["queue"], "hold")
+        self.assertEqual(result["gate"]["drop"], D(".01"))
+        self.assertEqual(result["quote"], "99")
+        status["latest"] = holding("96.00")["quote"]
+        self.assertEqual(candidate()["queue"], "check_buy")
+        for price, day in (("95", TODAY), ("96", TODAY - timedelta(days=1)),
+                           ("96", TODAY + timedelta(days=1))):
+            args[2:] = [price, str(day)]
+            self.assertFalse(candidate()["gate"]["eligible"])
+        args[2:] = ["96", str(TODAY)]
+        for change in (dict(manual=True), dict(kind="adjusted"), dict(currency="USD"), dict(fallback=True)):
+            status["latest"] = dict(holding()["quote"], **change)
+            self.assertFalse(candidate()["gate"]["eligible"])
+        status["latest"] = None
+        self.assertFalse(candidate()["gate"]["eligible"])
+
+    def test_reinvestment_in_ignored_or_archived_portfolio_is_not_first_purchase(self):
+        for pid in ("b", "c"):
+            data, config, args = self.first_plan()
+            batch = data[f"/api/portfolios/{pid}/transactions?page=1&page_size=100"]
+            reinvest = event(2, pid=pid, kind="REINVEST", reinvest_date=str(TODAY), reinvest_quantity="1")
+            batch.update(items=[reinvest], total=1)
+            result = review.review(data.__getitem__, config, args, "core")
+            for row in (result["candidate"], result["portfolios"]["a"]["rows"][0]):
+                self.assertFalse(row["gate"]["first"])
+                self.assertNotIn("days", row["gate"])
+                self.assertEqual(row["gate"]["blocked"], ["缺少真实买入基准"])
+                self.assertEqual(row["queue"], "hold")
+
+    def test_only_verified_tracking_lof_uses_index_valuation(self):
+        lof = dict(FUND, market="SZ", code="160001", type="lof")
+        data, config, args = self.first_plan(lof)
+        for mapping, expected in ((config["indices"], "check_buy"), ({}, "hold")):
+            result = review.review(data.__getitem__, dict(config, indices=mapping), args, "core")
+            for row in (result["candidate"], result["portfolios"]["a"]["rows"][0]):
+                self.assertEqual(row["queue"], expected)
 
     def test_only_security_blockers_shared_across_roles_and_candidate(self):
         item = index()
